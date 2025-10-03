@@ -292,18 +292,8 @@ static NSString *_Nullable GLTFCreateUTIForMediaType(NSString *mediaType) {
     if ([mediaType isEqualToString:GLTFMediaTypeKTX2]) {
         return @"org.khronos.ktx2";
     }
-#if defined(TARGET_OS_VISION) && TARGET_OS_VISION
     UTType *_Nullable type = [UTType typeWithMIMEType:mediaType];
     return type.identifier;
-#else
-    if (@available(macos 11.0, iOS 14.0, tvOS 14.0, *)) {
-        UTType *_Nullable type = [UTType typeWithMIMEType:mediaType];
-        return type.identifier;
-    } else {
-        CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType, (__bridge CFStringRef)mediaType, NULL);
-        return (__bridge_transfer NSString *)uti;
-    }
-#endif
 }
 
 NSData *GLTFCreateImageDataFromDataURI(NSString *uriData, NSString **outMediaType) {
