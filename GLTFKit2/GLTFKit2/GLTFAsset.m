@@ -288,7 +288,7 @@ static NSString * _Nullable GLTFInferredMediaTypeForData(NSData *data) {
 
 static NSString *_Nullable GLTFCreateUTIForMediaType(NSString *mediaType) {
     // Despite a UTI for KTX2 existing in the system, it's not possible to create it from a file extension
-    // or MIME type as of macOS 14.0, even using the newer UTType APIs, so we hack around that here.
+    // or MIME type as of macOS 14.0—26.5, even using the newer UTType APIs, so we hack around that here.
     if ([mediaType isEqualToString:GLTFMediaTypeKTX2]) {
         return @"org.khronos.ktx2";
     }

@@ -1,5 +1,3 @@
-#if !os(tvOS)
-
 import RealityKit
 import Accelerate
 import ModelIO
@@ -24,7 +22,7 @@ fileprivate enum GLTFGaussianSplattingAttribute: String {
 // minimum supported SDKs (macOS 12 Monterey, iOS 15, etc.), but we lack the
 // tools necessary to do so, so we fall back on compiler version.
 // https://forums.swift.org/t/do-we-need-something-like-if-available/40349/34
-#if compiler(>=5.6)
+#if compiler(>=5.6) || (compiler(>6.3) && os(tvOS))
 
 fileprivate func alignUp(_ value: Int, _ alignment: Int = 16) -> Int {
     return (value + alignment - 1) & ~(alignment - 1)
@@ -366,7 +364,27 @@ fileprivate class UniqueNameGenerator {
     }
 }
 
-@available(macOS 12.0, iOS 15.0, *)
+fileprivate struct PackedFloat3View {
+    private let data: Data
+    private let count: Int
+
+    init(_ data: Data) {
+        self.data = data
+        self.count = data.count / (MemoryLayout<Float>.stride * 3)
+    }
+
+    subscript(i: Int) -> SIMD3<Float> {
+        precondition(i < count)
+        let base = i * MemoryLayout<Float>.stride * 3
+        return data.withUnsafeBytes { bytes in
+            SIMD3<Float>(bytes.load(fromByteOffset: base,     as: Float.self),
+                         bytes.load(fromByteOffset: base + 4, as: Float.self),
+                         bytes.load(fromByteOffset: base + 8, as: Float.self))
+        }
+    }
+}
+
+@available(macOS 12.0, iOS 15.0, tvOS 26.0, *)
 class GLTFRealityKitResourceContext {
     enum ColorMask : Int {
         case red
@@ -483,7 +501,14 @@ class GLTFRealityKitResourceContext {
                 singleChannelImage(from: originalImage, channels: channels) else { return nil }
 
         let options = TextureResource.CreateOptions(semantic: semantic)
-        guard let resource = try? TextureResource.generate(from: sourceImage, options: options) else { return nil }
+        let resource: TextureResource?
+        #if !os(tvOS)
+        resource = try? TextureResource.generate(from: sourceImage, options: options)
+        #else
+        // TODO: Consolidate into this newer initializer when we drop support for <visionOS 2.0, <macOS 15.0, and <iOS 18.0
+        resource = try? TextureResource(image: sourceImage, options: options)
+        #endif
+        guard let resource else { return nil }
         if textureResourcesForImageIdentifiers[gltfImage.identifier] != nil {
             textureResourcesForImageIdentifiers[gltfImage.identifier]!.append((resource, channels))
         } else {
@@ -550,7 +575,7 @@ class GLTFRealityKitResourceContext {
     }
 }
 
-@available(macOS 12.0, iOS 15.0, *)
+@available(macOS 12.0, iOS 15.0, tvOS 26.0, *)
 extension GLTFNode {
     var bindPath: BindTarget.EntityPath {
         if let parent = self.parent {
@@ -560,7 +585,7 @@ extension GLTFNode {
     }
 }
 
-@available(iOS 13.0, *)
+@available(iOS 13.0, tvOS 26.0, *)
 fileprivate extension GLTFTransformSampler {
     func transform(at time: Float) -> Transform {
         let translation = translation.value(at: time)
@@ -570,7 +595,7 @@ fileprivate extension GLTFTransformSampler {
     }
 }
 
-@available(macOS 12.0, iOS 15.0, *)
+@available(macOS 12.0, iOS 15.0, tvOS 26.0, *)
 public class GLTFRealityKitLoader {
 
 #if os(macOS)
@@ -902,43 +927,10 @@ public class GLTFRealityKitLoader {
                           userInfo: [ NSLocalizedDescriptionKey : "A Gaussian splatting primitive did not contain required attribute KHR_gaussian_splatting:OPACITY" ])
         }
         let splatCount = positionAttribute.accessor.count
-        let positionDescriptor = LowLevelBuffer.Descriptor(capacity: alignUp(splatCount * MemoryLayout<Float>.stride * 3), sizeMultiple: 16)
-        let positionBuffer = try LowLevelBuffer(descriptor: positionDescriptor)
-        positionBuffer.replaceUnsafeMutableBytes { ptr in
-            let packedPositions = GLTFPackedDataForAccessor(positionAttribute.accessor)
-            let floatPositions = GLTFTransformPackedDataToFloat(packedPositions, positionAttribute.accessor)
-            ptr.copyBytes(from: floatPositions)
-        }
-        let rotationDescriptor = LowLevelBuffer.Descriptor(capacity: alignUp(splatCount * MemoryLayout<Float>.stride * 4), sizeMultiple: 16)
-        let rotationBuffer = try LowLevelBuffer(descriptor: rotationDescriptor)
-        rotationBuffer.replaceUnsafeMutableBytes { ptr in
-            let packedRotations = GLTFPackedDataForAccessor(rotationAttribute.accessor)
-            let floatRotations = GLTFTransformPackedDataToFloat(packedRotations, rotationAttribute.accessor)
-            for splatIdx in 0..<splatCount {
-                let dstComponents = ptr.baseAddress!.advanced(by: splatIdx * MemoryLayout<Float>.stride * 4).bindMemory(to: Float.self, capacity: 4)
-                floatRotations.advanced(by: splatIdx * MemoryLayout<Float>.stride * 4).withUnsafeBytes { componentPtr in
-                    let srcComponents = componentPtr.bindMemory(to: Float.self)
-                    dstComponents[0] = srcComponents[3]
-                    dstComponents[1] = srcComponents[0]
-                    dstComponents[2] = srcComponents[1]
-                    dstComponents[3] = srcComponents[2]
-                }
-            }
-        }
-        let scaleDescriptor = LowLevelBuffer.Descriptor(capacity: alignUp(splatCount * MemoryLayout<Float>.stride * 3))
-        let scaleBuffer = try LowLevelBuffer(descriptor: scaleDescriptor)
-        scaleBuffer.replaceUnsafeMutableBytes { ptr in
-            let packedScales = GLTFPackedDataForAccessor(scaleAttribute.accessor)
-            let floatScales = GLTFTransformPackedDataToFloat(packedScales, scaleAttribute.accessor)
-            ptr.copyBytes(from: floatScales)
-        }
-        let opacityDescriptor = LowLevelBuffer.Descriptor(capacity: alignUp(splatCount * MemoryLayout<Float>.stride))
-        let opacityBuffer = try LowLevelBuffer(descriptor: opacityDescriptor)
-        opacityBuffer.replaceUnsafeMutableBytes { ptr in
-            let packedOpacities = GLTFPackedDataForAccessor(opacityAttribute.accessor)
-            let floatOpacities = GLTFTransformPackedDataToFloat(packedOpacities, opacityAttribute.accessor)
-            ptr.copyBytes(from: floatOpacities)
-        }
+        let positionBuffer = try makeSplatBuffer(for: positionAttribute.accessor)
+        let rotationBuffer = try makeRotationBuffer(for: rotationAttribute.accessor)
+        let scaleBuffer    = try makeSplatBuffer(for: scaleAttribute.accessor)
+        let opacityBuffer  = try makeSplatBuffer(for: opacityAttribute.accessor)
         let sphericalHarmonics = try packedSphericalHarmonics(for: gltfPrimitive)
         let resource = try GaussianSplatResource(.init(count: splatCount,
                                                        position: .init(buffer: positionBuffer,
@@ -968,12 +960,11 @@ public class GLTFRealityKitLoader {
             resource.scaleActivation = .identity
             resource.opacityActivation = .identity
         }
-        var bounds = BoundingBox()
-        let min = positionAttribute.accessor.minValues.map(\.floatValue)
-        let max = positionAttribute.accessor.maxValues.map(\.floatValue)
-        if min.count == 3, max.count == 3 {
-            bounds = BoundingBox(min: SIMD3<Float>(min), max: SIMD3<Float>(max))
-        }
+        let minVals = positionAttribute.accessor.minValues.map(\.floatValue)
+        let maxVals = positionAttribute.accessor.maxValues.map(\.floatValue)
+        let bounds = (minVals.count == 3 && maxVals.count == 3)
+            ? BoundingBox(min: SIMD3<Float>(minVals), max: SIMD3<Float>(maxVals))
+            : BoundingBox()
         return (resource, bounds)
     }
 
@@ -981,58 +972,81 @@ public class GLTFRealityKitLoader {
     @MainActor func packedSphericalHarmonics(for gltfPrimitive: GLTFPrimitive) throws ->
         (GaussianSplatResource.BufferDescriptor, GaussianSplatResource.SphericalHarmonicDegree)
     {
-        var degree: GaussianSplatResource.SphericalHarmonicDegree = .zero
         guard let dcAttribute = gltfPrimitive.attribute(forName: GLTFGaussianSplattingAttribute.shDegree0Coeff0.rawValue) else {
             throw NSError(domain: GLTFErrorDomain,
                           code: GLTFErrorCodeRequiredAttributeMissing,
                           userInfo: [ NSLocalizedDescriptionKey : "A Gaussian splatting primitive did not contain required attribute KHR_gaussian_splatting:SH_DEGREE_0_COEF_0" ])
         }
-        var coeffAttrs: [GLTFAttribute] = [dcAttribute]
         let splatCount = dcAttribute.accessor.count
-        let sh1Attrs = (0..<3).compactMap { index in
-            gltfPrimitive.attribute(forName: "KHR_gaussian_splatting:SH_DEGREE_1_COEF_\(index)")
-        }
-        if sh1Attrs.count == 3 {
-            degree = .first
-            coeffAttrs.append(contentsOf: sh1Attrs)
-            let sh2Attrs = (0..<5).compactMap { index in
-                gltfPrimitive.attribute(forName: "KHR_gaussian_splatting:SH_DEGREE_2_COEF_\(index)")
+        var degree = 0
+        var coeffAttrs: [GLTFAttribute] = [dcAttribute]
+        // We already have our (required) DC attribute; now iterate to discover which
+        // SH degrees have full sets of coefficients and add them to the list.
+        for d in 1...3 {
+            let coeffCount = d * 2 + 1
+            let attrs = (0..<coeffCount).compactMap { c in
+                gltfPrimitive.attribute(forName: "KHR_gaussian_splatting:SH_DEGREE_\(d)_COEF_\(c)")
             }
-            if sh2Attrs.count == 5 {
-                degree = .second
-                coeffAttrs.append(contentsOf: sh2Attrs)
-                let sh3Attrs = (0..<7).compactMap { index in
-                    gltfPrimitive.attribute(forName: "KHR_gaussian_splatting:SH_DEGREE_3_COEF_\(index)")
-                }
-                if sh3Attrs.count == 7 {
-                    degree = .third
-                    coeffAttrs.append(contentsOf: sh3Attrs)
-                }
-            }
+            guard attrs.count == coeffCount else { break }
+            coeffAttrs.append(contentsOf: attrs)
+            degree = d
         }
         let splatStride = coeffAttrs.count * MemoryLayout<Float>.stride * 3
         let shDescriptor = LowLevelBuffer.Descriptor(capacity: alignUp(splatCount * splatStride))
         let shBuffer = try LowLevelBuffer(descriptor: shDescriptor)
-        shBuffer.replaceUnsafeMutableBytes { ptr in
-            let attributeData = coeffAttrs.map { GLTFPackedDataForAccessor($0.accessor) }
-            let attributeFloats = zip(attributeData, coeffAttrs).map { (data, attr) in
-                GLTFTransformPackedDataToFloat(data, attr.accessor)
+        shBuffer.replaceUnsafeMutableBytes { dst in
+            let coeffViews = coeffAttrs.map { attr in
+                PackedFloat3View(GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(attr.accessor), attr.accessor))
             }
+            // Interleave all available SH coefficients, packing by component, coefficient index, degree, and splat;
+            // from most rapidly varying to slowest varying, i.e.: RGB_SH_0_0, RGB_SH_1_0, etc.
             for splatIdx in 0..<splatCount {
-                for (attrIndex, coeffs) in attributeFloats.enumerated() {
-                    let dstOffset = splatIdx * splatStride + attrIndex * MemoryLayout<Float>.stride * 3
-                    let dstComponents = ptr.baseAddress!.advanced(by: dstOffset).bindMemory(to: Float.self, capacity: 3)
-                    coeffs.withUnsafeBytes { srcPtr in
-                        let srcOffset = splatIdx * MemoryLayout<Float>.stride * 3
-                        let srcComponents = srcPtr.baseAddress!.advanced(by: srcOffset).bindMemory(to: Float.self, capacity: 3)
-                        dstComponents[0] = srcComponents[0]
-                        dstComponents[1] = srcComponents[1]
-                        dstComponents[2] = srcComponents[2]
-                    }
+                for (attrIndex, view) in coeffViews.enumerated() {
+                    let coeff = view[splatIdx]
+                    let base = splatIdx * splatStride + attrIndex * MemoryLayout<Float>.stride * 3
+                    dst.storeBytes(of: coeff.x, toByteOffset: base,     as: Float.self)
+                    dst.storeBytes(of: coeff.y, toByteOffset: base + 4, as: Float.self)
+                    dst.storeBytes(of: coeff.z, toByteOffset: base + 8, as: Float.self)
                 }
             }
         }
-        return (.init(buffer: shBuffer, format: .float3, stride: splatStride, offset: 0), degree)
+        return (.init(buffer: shBuffer, format: .float3, stride: splatStride, offset: 0),
+                .init(rawValue: UInt8(degree))!)
+    }
+
+    @available(macOS 26.0, iOS 26.0, tvOS 26.0, *)
+    private func makeSplatBuffer(for accessor: GLTFAccessor, sizeMultiple: Int = 1) throws -> LowLevelBuffer {
+        let floats = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
+        let descriptor = LowLevelBuffer.Descriptor(capacity: alignUp(floats.count), sizeMultiple: sizeMultiple)
+        let buffer = try LowLevelBuffer(descriptor: descriptor)
+        buffer.replaceUnsafeMutableBytes { dst in dst.copyBytes(from: floats) }
+        return buffer
+    }
+
+    @available(macOS 26.0, iOS 26.0, tvOS 26.0, *)
+    private func makeRotationBuffer(for accessor: GLTFAccessor) throws -> LowLevelBuffer {
+        let count = accessor.count
+        let floats = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
+        let descriptor = LowLevelBuffer.Descriptor(capacity: alignUp(floats.count), sizeMultiple: 16)
+        let buffer = try LowLevelBuffer(descriptor: descriptor)
+        buffer.replaceUnsafeMutableBytes { dst in
+            floats.withUnsafeBytes { src in
+                let floatSize = MemoryLayout<Float>.stride
+                for i in 0..<count {
+                    let base = i * floatSize * 4
+                    let x = src.load(fromByteOffset: base,              as: Float.self)
+                    let y = src.load(fromByteOffset: base + floatSize,  as: Float.self)
+                    let z = src.load(fromByteOffset: base + floatSize * 2, as: Float.self)
+                    let w = src.load(fromByteOffset: base + floatSize * 3, as: Float.self)
+                    // Swizzle wxyz -> xyzw
+                    dst.storeBytes(of: w, toByteOffset: base,              as: Float.self)
+                    dst.storeBytes(of: x, toByteOffset: base + floatSize,  as: Float.self)
+                    dst.storeBytes(of: y, toByteOffset: base + floatSize * 2, as: Float.self)
+                    dst.storeBytes(of: z, toByteOffset: base + floatSize * 3, as: Float.self)
+                }
+            }
+        }
+        return buffer
     }
     #endif
 
@@ -1263,5 +1277,3 @@ public class GLTFRealityKitLoader {
 }
 
 #endif // compiler >=5.6
-
-#endif // !tvOS
