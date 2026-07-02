@@ -695,7 +695,7 @@ public class GLTFRealityKitLoader {
             nodeEntity.components.set(meshComponent)
         }
 
-        #if compiler(>=6.4) && (/*os(iOS) ||*/ os(visionOS)) && !targetEnvironment(simulator)
+        #if compiler(>=6.4) && (os(iOS) || os(visionOS)) && !targetEnvironment(simulator)
         if #available(iOS 27.0, visionOS 27.0, *) {
             if let gltfMesh = gltfNode.mesh {
                 // Gaussian splats aren't meshes, so we handle them separately, creating an
@@ -903,7 +903,7 @@ public class GLTFRealityKitLoader {
         return part
     }
 
-    #if compiler(>=6.4) && (/*os(iOS) ||*/ os(visionOS)) && !targetEnvironment(simulator)
+    #if compiler(>=6.4) && (os(iOS) || os(visionOS)) && !targetEnvironment(simulator)
     @available(iOS 27.0, visionOS 27.0, *)
     @MainActor func convert(splatPrimitive gltfPrimitive: GLTFPrimitive) throws -> (GaussianSplatResource, BoundingBox) {
         guard let positionAttribute = gltfPrimitive.attribute(forName: GLTFAttributeSemantic.position.rawValue) else {
