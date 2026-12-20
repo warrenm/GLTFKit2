@@ -454,7 +454,7 @@ GLTFKIT2_EXPORT
 
 @property (nonatomic, nullable, strong) GLTFTextureParams *emissiveTexture;
 @property (nonatomic, assign) simd_float3 emissiveFactor;
-// Introduced by the KHR_emissive_strength extension
+// Introduced by the KHR_materials_emissive_strength extension
 @property (nonatomic, assign) float emissiveStrength;
 
 @end

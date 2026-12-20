@@ -362,7 +362,6 @@ class GLTFRealityKitResourceContext {
         return [MeshBuffers.textureCoordinates]
     }()
 
-
     enum ColorMask : Int {
         case red
         case green
