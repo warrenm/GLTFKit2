@@ -272,6 +272,10 @@ static NSError *GLTFErrorForCGLTFStatus(cgltf_result result, NSString *_Nullable
         case cgltf_result_out_of_memory:
             description = @"The system is out of memory.";
             break;
+        case cgltf_result_unsupported_version:
+            return [NSError errorWithDomain:GLTFErrorDomain code:GLTFErrorCodeUnsupportedVersion userInfo:@{
+                NSLocalizedDescriptionKey : @"The asset requires an unsupported glTF version."
+            }];
         case cgltf_result_legacy_gltf:
             description = @"The asset is in an unsupported (legacy) glTF format.";
             break;
@@ -462,6 +466,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         parseOptions.file.read = self.assetDirectoryURL ? GLTFReadFileSecurityScoped : GLTFReadFile;
         parseOptions.file.user_data = (__bridge void *)self;
         cgltf_result result = cgltf_parse(&parseOptions, internalData.bytes, internalData.length, &gltf);
+        if (result == cgltf_result_success) {
+            result = cgltf_validate_promotions(gltf);
+        }
 
         if (result != cgltf_result_success) {
             NSError *error = GLTFErrorForCGLTFStatus(result, self.lastAccessedPath);
@@ -789,6 +796,8 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         }
         if (m->has_emissive_strength) {
             material.emissive.emissiveStrength = m->emissive_strength.emissive_strength;
+        } else if (m->has_core_emissive_strength) {
+            material.emissive.emissiveStrength = m->core_emissive_strength;
         }
         material.alphaMode = GLTFAlphaModeFromMode(m->alpha_mode);
         material.alphaCutoff = m->alpha_cutoff;

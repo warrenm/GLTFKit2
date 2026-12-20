@@ -347,7 +347,7 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
         bufferAllocator = [MDLMeshBufferDataAllocator new];
     }
 
-    NSMutableDictionary<NSUUID *, MDLTexture *> *texturesForImageIdenfiers = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSUUID *, MDLTexture *> *texturesForImageIdentifiers = [NSMutableDictionary dictionary];
     for (GLTFImage *image in asset.images) {
         MDLTexture *mdlTexture = nil;
         if (image.uri) {
@@ -368,7 +368,7 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
                                                    isCube:NO];
             CFRelease(cgImage);
         }
-        texturesForImageIdenfiers[image.identifier] = mdlTexture;
+        texturesForImageIdentifiers[image.identifier] = mdlTexture;
     }
     
     NSMutableDictionary <NSUUID *, MDLTextureFilter *> *filtersForSamplerIdentifiers = [NSMutableDictionary dictionary];
@@ -391,7 +391,8 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
     NSMutableDictionary <NSUUID *, MDLTextureSampler *> *textureSamplersForTextureIdentifiers = [NSMutableDictionary dictionary];
     for (GLTFTexture *texture in asset.textures) {
         MDLTextureSampler *mdlSampler = [MDLTextureSampler new];
-        mdlSampler.texture = texturesForImageIdenfiers[texture.source.identifier];
+        GLTFImage *source = texture.webpSource ?: texture.source;
+        mdlSampler.texture = texturesForImageIdentifiers[source.identifier];
         mdlSampler.hardwareFilter = filtersForSamplerIdentifiers[texture.sampler.identifier];
         textureSamplersForTextureIdentifiers[texture.identifier] = mdlSampler;
     }

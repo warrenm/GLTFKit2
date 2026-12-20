@@ -95,6 +95,7 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 #define CGLTF_EXTENSION_FLAG_NODE_VISIBILITY (1 << 23)
 #define CGLTF_EXTENSION_FLAG_MATERIALS_RETROREFLECTION (1 << 24)
 #define CGLTF_EXTENSION_FLAG_ANIMATION_POINTER (1 << 25)
+#define CGLTF_EXTENSION_FLAG_MESH_QUANTIZATION (1 << 26)
 
 typedef struct {
 	char* buffer;
@@ -313,13 +314,18 @@ static void cgltf_write_floatprop(cgltf_write_context* context, const char* labe
 	}
 }
 
+static void cgltf_write_boolprop(cgltf_write_context* context, const char* label, bool val)
+{
+	cgltf_write_indent(context);
+	CGLTF_SPRINTF("\"%s\": %s", label, val ? "true" : "false");
+	context->needs_comma = 1;
+}
+
 static void cgltf_write_boolprop_optional(cgltf_write_context* context, const char* label, bool val, bool def)
 {
 	if (val != def)
 	{
-		cgltf_write_indent(context);
-		CGLTF_SPRINTF("\"%s\": %s", label, val ? "true" : "false");
-		context->needs_comma = 1;
+		cgltf_write_boolprop(context, label, val);
 	}
 }
 
@@ -470,7 +476,7 @@ static void cgltf_write_asset(cgltf_write_context* context, const cgltf_asset* a
 	cgltf_write_strprop(context, "copyright", asset->copyright);
 	cgltf_write_strprop(context, "generator", asset->generator);
 	cgltf_write_strprop(context, "version", asset->version);
-	cgltf_write_strprop(context, "min_version", asset->min_version);
+	cgltf_write_strprop(context, "minVersion", asset->min_version);
 	cgltf_write_extras(context, &asset->extras);
 	cgltf_write_line(context, "}");
 }
@@ -618,6 +624,10 @@ static void cgltf_write_material(cgltf_write_context* context, const cgltf_mater
 {
 	cgltf_write_line(context, "{");
 	cgltf_write_strprop(context, "name", material->name);
+	if (material->has_core_emissive_strength)
+	{
+		cgltf_write_floatprop(context, "emissiveStrength", material->core_emissive_strength, -1.f);
+	}
 	if (material->alpha_mode == cgltf_alpha_mode_mask)
 	{
 		cgltf_write_floatprop(context, "alphaCutoff", material->alpha_cutoff, 0.5f);
@@ -1046,6 +1056,11 @@ static void cgltf_write_node(cgltf_write_context* context, const cgltf_node* nod
 	CGLTF_WRITE_IDXARRPROP("children", node->children_count, node->children, context->data->nodes);
 	CGLTF_WRITE_IDXPROP("mesh", node->mesh, context->data->meshes);
 	cgltf_write_strprop(context, "name", node->name);
+	if (node->has_core_visibility)
+	{
+		bool visible = node->has_node_visibility ? node->core_visible : node->visible;
+		cgltf_write_boolprop(context, "visible", visible);
+	}
 	if (node->has_matrix)
 	{
 		cgltf_write_floatarrayprop(context, "matrix", node->matrix, 16);
@@ -1337,6 +1352,9 @@ cgltf_result cgltf_write_file(const cgltf_options* options, const char* path, co
 
 static void cgltf_write_extensions(cgltf_write_context* context, uint32_t extension_flags)
 {
+	if (extension_flags & CGLTF_EXTENSION_FLAG_MESH_QUANTIZATION) {
+		cgltf_write_stritem(context, "KHR_mesh_quantization");
+	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_ANIMATION_POINTER) {
 		cgltf_write_stritem(context, "KHR_animation_pointer");
 	}
@@ -1602,14 +1620,28 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 		cgltf_write_line(context, "}");
 	}
 
-	// Pointer channels may be optional alongside ordinary node channels.
-	if (context->extension_flags & CGLTF_EXTENSION_FLAG_ANIMATION_POINTER)
+	// Quantization has no extension object from which to infer its declaration.
+	for (cgltf_size i = 0; i < data->extensions_used_count; ++i)
 	{
-		for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
+		if (strcmp(data->extensions_used[i], "KHR_mesh_quantization") == 0)
+			context->extension_flags |= CGLTF_EXTENSION_FLAG_MESH_QUANTIZATION;
+	}
+
+	// Keep required declarations when writing the original extension syntax.
+	static const struct { const char* name; uint32_t flag; } extensions[] = {
+		{ "KHR_animation_pointer", CGLTF_EXTENSION_FLAG_ANIMATION_POINTER },
+		{ "KHR_mesh_quantization", CGLTF_EXTENSION_FLAG_MESH_QUANTIZATION },
+		{ "KHR_materials_emissive_strength", CGLTF_EXTENSION_FLAG_MATERIALS_EMISSIVE_STRENGTH },
+		{ "KHR_node_visibility", CGLTF_EXTENSION_FLAG_NODE_VISIBILITY },
+		{ "EXT_texture_webp", CGLTF_EXTENSION_FLAG_TEXTURE_WEBP },
+	};
+	for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
+	{
+		for (cgltf_size j = 0; j < sizeof(extensions) / sizeof(extensions[0]); ++j)
 		{
-			if (strcmp(data->extensions_required[i], "KHR_animation_pointer") == 0)
+			if (strcmp(data->extensions_required[i], extensions[j].name) == 0)
 			{
-				context->required_extension_flags |= CGLTF_EXTENSION_FLAG_ANIMATION_POINTER;
+				context->required_extension_flags |= context->extension_flags & extensions[j].flag;
 				break;
 			}
 		}
