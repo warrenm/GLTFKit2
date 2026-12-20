@@ -103,6 +103,7 @@ struct ViewerView: View {
                     fieldOfViewInDegrees: perspective.yFOV * 180 / .pi))
                 return true
             }
+            #if compiler(>=6.0)
             if #available(macOS 15, *), let projection = camera.orthographic {
                 var component = OrthographicCameraComponent()
                 component.near = camera.zNear
@@ -112,6 +113,7 @@ struct ViewerView: View {
                 entity.components.set(component)
                 return true
             }
+            #endif
         }
         return false
     }
