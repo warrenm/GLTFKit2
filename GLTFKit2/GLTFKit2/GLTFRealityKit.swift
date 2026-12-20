@@ -69,31 +69,20 @@ func packedFloatArray(for accessor: GLTFAccessor) -> [Float]? {
 }
 
 func packedFloat2Array(for accessor: GLTFAccessor, flipVertically: Bool = false) -> [SIMD2<Float>]? {
-    if accessor.dimension != .vector2 {
+    guard accessor.dimension == .vector2 else { return nil }
+    switch accessor.componentType {
+    case .float, .unsignedByte, .unsignedShort, .byte, .short:
+        break
+    default:
         return nil
     }
-    if accessor.componentType != .float {
-        print("[GLTFKit2] Unsupported vector component type for conversion to packed float2 array: \(accessor.componentType). Please file an issue if you see this message.")
-        return nil
-    }
-
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data else { return nil }
-
-    let vertexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let elementStride = (bufferView.stride != 0) ? bufferView.stride : packedStride(for: accessor)
-    let vectors = [SIMD2<Float>](unsafeUninitializedCapacity: vertexCount) { buffer, initializedCount in
-        bufferData.withUnsafeBytes { rawPtr in
-            guard let basePtr = rawPtr.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
-            for v in 0..<vertexCount {
-                let elementPtr = basePtr.advanced(by: elementStride * v).bindMemory(to: Float.self, capacity: 3)
-                buffer[v] = SIMD2(elementPtr[0], flipVertically ? 1 - elementPtr[1] : elementPtr[1])
-            }
-            initializedCount = vertexCount
+    let data = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
+    guard data.count == accessor.count * MemoryLayout<SIMD2<Float>>.stride else { return nil }
+    return data.withUnsafeBytes { bytes in
+        bytes.bindMemory(to: SIMD2<Float>.self).map { uv in
+            flipVertically ? SIMD2(uv.x, 1 - uv.y) : uv
         }
     }
-    return vectors
 }
 
 func packedFloat3Array(for accessor: GLTFAccessor) -> [SIMD3<Float>]? {
@@ -371,6 +360,19 @@ fileprivate struct PackedFloat3View {
 
 @available(macOS 12.0, iOS 15.0, tvOS 26.0, *)
 class GLTFRealityKitResourceContext {
+    static let textureCoordinateSemantics: [MeshBuffers.Semantic<SIMD2<Float>>] = {
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, iOS 27.0, macCatalyst 27.0, tvOS 27.0, visionOS 27.0, *) {
+            return [MeshBuffers.textureCoordinates, MeshBuffers.textureCoordinates1,
+                    MeshBuffers.textureCoordinates2, MeshBuffers.textureCoordinates3,
+                    MeshBuffers.textureCoordinates4, MeshBuffers.textureCoordinates5,
+                    MeshBuffers.textureCoordinates6, MeshBuffers.textureCoordinates7]
+        }
+        #endif
+        return [MeshBuffers.textureCoordinates]
+    }()
+
+
     enum ColorMask : Int {
         case red
         case green
@@ -416,7 +418,15 @@ class GLTFRealityKitResourceContext {
         if let resource = textureResource(for:image, channels: channels, semantic: semantic) {
             let descriptor = MTLSamplerDescriptor(from: gltfTexture.sampler ?? GLTFTextureSampler())
             let sampler = MaterialParameters.Texture.Sampler(descriptor)
-            return RealityKit.PhysicallyBasedMaterial.Texture(resource, sampler: sampler)
+            var texture = RealityKit.PhysicallyBasedMaterial.Texture(resource, sampler: sampler)
+            var index = gltfTextureParams.texCoord
+            if let transform = gltfTextureParams.transform, transform.hasTexCoord {
+                index = Int(transform.texCoord)
+            }
+            if index > 0 && Self.textureCoordinateSemantics.indices.contains(index) {
+                texture.uvIndex = index
+            }
+            return texture
         }
         return nil
     }
@@ -633,6 +643,10 @@ public class GLTFRealityKitLoader {
 
     @MainActor func convert(scene: GLTFScene, asset: GLTFAsset? = nil) -> RealityKit.Entity {
         let context = GLTFRealityKitResourceContext()
+
+        if let extensions = asset?.extensionsUsed, extensions.contains("KHR_materials_pbrSpecularGlossiness") {
+            print("[GLTFKit2] This asset uses a deprecated extension (KHR_materials_pbrSpecularGlossiness). Material appearance may suffer.")
+        }
 
         let rootEntity = Entity()
         rootEntity.name = "glTF_\(scene.name ?? "Scene")_Root"
@@ -900,10 +914,11 @@ public class GLTFRealityKitLoader {
             part[MeshBuffers.tangents] = MeshBuffers.Tangents(tangentArray)
         }
 
-        if let texCoords0Attribute = gltfPrimitive.attribute(forName: "TEXCOORD_0"),
-           let texCoordsArray = packedFloat2Array(for: texCoords0Attribute.accessor, flipVertically: true)
-        {
-            part[MeshBuffers.textureCoordinates] = MeshBuffers.TextureCoordinates(texCoordsArray)
+        for (index, semantic) in GLTFRealityKitResourceContext.textureCoordinateSemantics.enumerated() {
+            if let attribute = gltfPrimitive.attribute(forName: "TEXCOORD_\(index)"),
+               let coords = packedFloat2Array(for: attribute.accessor, flipVertically: true) {
+                part[semantic] = MeshBuffers.TextureCoordinates(coords)
+            }
         }
 
         #if compiler(>=6.0) || os(visionOS)
