@@ -102,6 +102,7 @@ cgltf also supports some glTF extensions:
 - EXT_mesh_gpu_instancing
 - EXT_meshopt_compression
 - EXT_texture_webp
+- KHR_animation_pointer
 - KHR_draco_mesh_compression (requires a library like [Google's Draco](https://github.com/google/draco) for decompression though)
 - KHR_lights_punctual
 - KHR_materials_anisotropy
@@ -112,6 +113,7 @@ cgltf also supports some glTF extensions:
 - KHR_materials_ior
 - KHR_materials_iridescence
 - KHR_materials_pbrSpecularGlossiness
+- KHR_materials_retroreflection
 - KHR_materials_sheen
 - KHR_materials_specular
 - KHR_materials_transmission

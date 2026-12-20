@@ -58,6 +58,7 @@ extern GLTFAnimationPath const GLTFAnimationPathTranslation;
 extern GLTFAnimationPath const GLTFAnimationPathRotation;
 extern GLTFAnimationPath const GLTFAnimationPathScale;
 extern GLTFAnimationPath const GLTFAnimationPathWeights;
+extern GLTFAnimationPath const GLTFAnimationPathPointer;
 
 typedef NSString *GLTFGaussianSplattingKernel NS_TYPED_EXTENSIBLE_ENUM;
 extern GLTFGaussianSplattingKernel const GLTFGaussianSplattingKernelEllipse;
@@ -246,6 +247,9 @@ GLTFKIT2_EXPORT
 @interface GLTFAnimationTarget : GLTFObject
 
 @property (nonatomic, copy) NSString *path;
+/// JSON Pointer relative to the glTF document root for KHR_animation_pointer.
+/// When path is GLTFAnimationPathPointer, node is nil even for pointers into /nodes.
+@property (nonatomic, nullable, copy) NSString *pointer;
 @property (nonatomic, nullable, strong) GLTFNode *node;
 
 - (instancetype)initWithPath:(NSString *)path NS_DESIGNATED_INITIALIZER;
@@ -454,7 +458,7 @@ GLTFKIT2_EXPORT
 
 @property (nonatomic, nullable, strong) GLTFTextureParams *emissiveTexture;
 @property (nonatomic, assign) simd_float3 emissiveFactor;
-// Introduced by the KHR_emissive_strength extension
+// Introduced by the KHR_materials_emissive_strength extension
 @property (nonatomic, assign) float emissiveStrength;
 
 @end
@@ -499,6 +503,16 @@ GLTFKIT2_EXPORT
 @property (nonatomic, nullable) GLTFTextureParams *clearcoatNormalTexture;
 @property (nonatomic, assign) float clearcoatFactor;
 @property (nonatomic, assign) float clearcoatRoughnessFactor;
+
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFRetroreflectionParams : GLTFObject
+
+/// Blend between forward and retroreflective microfacet responses, from 0 (default) to 1.
+@property (nonatomic, assign) float retroreflectionFactor;
+/// The red channel multiplies retroreflectionFactor.
+@property (nonatomic, nullable) GLTFTextureParams *retroreflectionTexture;
 
 @end
 
@@ -549,6 +563,7 @@ GLTFKIT2_EXPORT
 @property (nonatomic, nullable) GLTFDiffuseTransmissionParams *diffuseTransmission;
 @property (nonatomic, nullable) GLTFVolumeParams *volume;
 @property (nonatomic, nullable) GLTFClearcoatParams *clearcoat;
+@property (nonatomic, nullable) GLTFRetroreflectionParams *retroreflection;
 @property (nonatomic, nullable) GLTFSheenParams *sheen;
 @property (nonatomic, nullable) GLTFIridescence *iridescence;
 @property (nonatomic, nullable) GLTFAnisotropyParams *anisotropy;
@@ -639,6 +654,13 @@ GLTFKIT2_EXPORT
 @property (nonatomic, nullable, strong) GLTFLight *light;
 @property (nonatomic, copy) NSArray<GLTFNode *> *childNodes;
 @property (nonatomic, weak) GLTFNode *parentNode;
+/// Local node flags default to YES. Each effective flag also requires all ancestors to allow it.
+@property (nonatomic, assign, getter=isHoverable) BOOL hoverable;
+@property (nonatomic, readonly, getter=isEffectivelyHoverable) BOOL effectivelyHoverable;
+@property (nonatomic, assign, getter=isSelectable) BOOL selectable;
+@property (nonatomic, readonly, getter=isEffectivelySelectable) BOOL effectivelySelectable;
+@property (nonatomic, assign, getter=isVisible) BOOL visible;
+@property (nonatomic, readonly, getter=isEffectivelyVisible) BOOL effectivelyVisible;
 /// A hint flag that indicates whether this node belongs to a skinning hierarchy.
 @property (nonatomic, assign) BOOL isJoint;
 @property (nonatomic, nullable, strong) GLTFSkin *skin;

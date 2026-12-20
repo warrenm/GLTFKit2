@@ -1007,6 +1007,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     for (GLTFNode *node in self.asset.nodes) {
         SCNNode *scnNode = [SCNNode node];
         scnNode.name = node.name;
+        scnNode.hidden = !node.visible;
         scnNode.simdTransform = node.matrix;
         nodesForIdentifiers[node.identifier] = scnNode;
     }
@@ -1183,6 +1184,9 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
             reportNonZeroMinTimeAnimations = NO;
         }
         for (GLTFAnimationChannel *channel in animation.channels) {
+            if (!channel.target.node) {
+                continue;
+            }
             float channelMinKeyTime = 0.0f, channelMaxKeyTime = 0.0f;
             GLTFAccessorGetMinMaxScalarValues(channel.sampler.input, &channelMinKeyTime, &channelMaxKeyTime);
             NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray array];
@@ -1225,6 +1229,9 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
             } else {
                 GLTFLogError(@"[GLTFKit2] Unknown animation channel path: %@.", path);
             }
+        }
+        if (caChannels.count == 0) {
+            continue;
         }
         CAAnimationGroup *channelGroup = [CAAnimationGroup animation];
         channelGroup.animations = caChannels;

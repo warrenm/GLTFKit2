@@ -227,6 +227,7 @@ typedef enum cgltf_animation_path_type {
 	cgltf_animation_path_type_rotation,
 	cgltf_animation_path_type_scale,
 	cgltf_animation_path_type_weights,
+	cgltf_animation_path_type_pointer,
 	cgltf_animation_path_type_max_enum
 } cgltf_animation_path_type;
 
@@ -468,6 +469,12 @@ typedef struct cgltf_clearcoat
 	cgltf_float clearcoat_roughness_factor;
 } cgltf_clearcoat;
 
+typedef struct cgltf_retroreflection
+{
+	cgltf_texture_view retroreflection_texture;
+	cgltf_float retroreflection_factor;
+} cgltf_retroreflection;
+
 typedef struct cgltf_transmission
 {
 	cgltf_texture_view transmission_texture;
@@ -544,6 +551,7 @@ typedef struct cgltf_material
 	cgltf_bool has_pbr_metallic_roughness;
 	cgltf_bool has_pbr_specular_glossiness;
 	cgltf_bool has_clearcoat;
+	cgltf_bool has_retroreflection;
 	cgltf_bool has_transmission;
 	cgltf_bool has_volume;
 	cgltf_bool has_ior;
@@ -560,6 +568,7 @@ typedef struct cgltf_material
 	cgltf_ior ior;
 	cgltf_specular specular;
 	cgltf_sheen sheen;
+	cgltf_retroreflection retroreflection;
 	cgltf_transmission transmission;
 	cgltf_volume volume;
 	cgltf_emissive_strength emissive_strength;
@@ -719,6 +728,12 @@ struct cgltf_node {
 	cgltf_float scale[3];
 	cgltf_float matrix[16];
 	cgltf_extras extras;
+	cgltf_bool has_node_hoverability;
+	cgltf_bool hoverable;
+	cgltf_bool has_node_selectability;
+	cgltf_bool selectable;
+	cgltf_bool has_node_visibility;
+	cgltf_bool visible;
 	cgltf_bool has_mesh_gpu_instancing;
 	cgltf_mesh_gpu_instancing mesh_gpu_instancing;
 	cgltf_size extensions_count;
@@ -747,6 +762,7 @@ typedef struct cgltf_animation_channel {
 	cgltf_animation_sampler* sampler;
 	cgltf_node* target_node;
 	cgltf_animation_path_type target_path;
+	char* target_pointer;
 	cgltf_extras extras;
 	cgltf_size extensions_count;
 	cgltf_extension* extensions;
@@ -2104,6 +2120,7 @@ void cgltf_free(cgltf_data* data)
 
 		for (cgltf_size j = 0; j <  data->animations[i].channels_count; ++j)
 		{
+			data->memory.free_func(data->memory.user_data, data->animations[i].channels[j].target_pointer);
 			cgltf_free_extensions(data, data->animations[i].channels[j].extensions, data->animations[i].channels[j].extensions_count);
 			cgltf_free_extras(data, &data->animations[i].channels[j].extras);
 		}
@@ -4225,6 +4242,40 @@ static int cgltf_parse_json_specular(cgltf_options* options, jsmntok_t const* to
 	return i;
 }
 
+static int cgltf_parse_json_retroreflection(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_retroreflection* out_retroreflection)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int size = tokens[i].size;
+	++i;
+
+	for (int j = 0; j < size; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+
+		if (cgltf_json_strcmp(tokens+i, json_chunk, "retroreflectionFactor") == 0)
+		{
+			++i;
+			out_retroreflection->retroreflection_factor = cgltf_json_to_float(tokens + i, json_chunk);
+			++i;
+		}
+		else if (cgltf_json_strcmp(tokens+i, json_chunk, "retroreflectionTexture") == 0)
+		{
+			i = cgltf_parse_json_texture_view(options, tokens, i + 1, json_chunk, &out_retroreflection->retroreflection_texture);
+		}
+		else
+		{
+			i = cgltf_skip_json(tokens, i+1);
+		}
+
+		if (i < 0)
+		{
+			return i;
+		}
+	}
+
+	return i;
+}
+
 static int cgltf_parse_json_transmission(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_transmission* out_transmission)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
@@ -4947,6 +4998,11 @@ static int cgltf_parse_json_material(cgltf_options* options, jsmntok_t const* to
 				{
 					out_material->has_specular = 1;
 					i = cgltf_parse_json_specular(options, tokens, i + 1, json_chunk, &out_material->specular);
+				}
+				else if (cgltf_json_strcmp(tokens+i, json_chunk, "KHR_materials_retroreflection") == 0)
+				{
+					out_material->has_retroreflection = 1;
+					i = cgltf_parse_json_retroreflection(options, tokens, i + 1, json_chunk, &out_material->retroreflection);
 				}
 				else if (cgltf_json_strcmp(tokens+i, json_chunk, "KHR_materials_transmission") == 0)
 				{
@@ -5806,10 +5862,40 @@ static int cgltf_parse_json_lights(cgltf_options* options, jsmntok_t const* toke
 	return i;
 }
 
+static int cgltf_parse_json_node_flag(jsmntok_t const* tokens, int i, const uint8_t* json_chunk, const char* key, cgltf_bool* value)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int count = tokens[i++].size;
+	for (int j = 0; j < count; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		if (cgltf_json_strcmp(tokens + i, json_chunk, key) == 0)
+		{
+			++i;
+			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+			*value = cgltf_json_to_bool(tokens + i, json_chunk);
+			if (!*value && (tokens[i].end - tokens[i].start != 5 || memcmp(json_chunk + tokens[i].start, "false", 5) != 0))
+			{
+				return CGLTF_ERROR_JSON;
+			}
+			++i;
+		}
+		else
+		{
+			i = cgltf_skip_json(tokens, i + 1);
+			if (i < 0) return i;
+		}
+	}
+	return i;
+}
+
 static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_node* out_node)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
 
+	out_node->hoverable = 1;
+	out_node->selectable = 1;
+	out_node->visible = 1;
 	out_node->rotation[3] = 1.0f;
 	out_node->scale[0] = 1.0f;
 	out_node->scale[1] = 1.0f;
@@ -5954,6 +6040,21 @@ static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens
 							return i;
 						}
 					}
+				}
+				else if (cgltf_json_strcmp(tokens + i, json_chunk, "KHR_node_hoverability") == 0)
+				{
+					out_node->has_node_hoverability = 1;
+					i = cgltf_parse_json_node_flag(tokens, i + 1, json_chunk, "hoverable", &out_node->hoverable);
+				}
+				else if (cgltf_json_strcmp(tokens + i, json_chunk, "KHR_node_selectability") == 0)
+				{
+					out_node->has_node_selectability = 1;
+					i = cgltf_parse_json_node_flag(tokens, i + 1, json_chunk, "selectable", &out_node->selectable);
+				}
+				else if (cgltf_json_strcmp(tokens + i, json_chunk, "KHR_node_visibility") == 0)
+				{
+					out_node->has_node_visibility = 1;
+					i = cgltf_parse_json_node_flag(tokens, i + 1, json_chunk, "visible", &out_node->visible);
 				}
 				else if (cgltf_json_strcmp(tokens + i, json_chunk, "EXT_mesh_gpu_instancing") == 0)
 				{
@@ -6137,6 +6238,29 @@ static int cgltf_parse_json_animation_sampler(cgltf_options* options, jsmntok_t 
 	return i;
 }
 
+static int cgltf_parse_json_animation_pointer(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, char** pointer)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int count = tokens[i++].size;
+	for (int j = 0; j < count; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		if (cgltf_json_strcmp(tokens + i, json_chunk, "pointer") == 0)
+		{
+			i = cgltf_parse_json_string(options, tokens, i + 1, json_chunk, pointer);
+		}
+		else
+		{
+			i = cgltf_skip_json(tokens, i + 1);
+		}
+		if (i < 0)
+		{
+			return i;
+		}
+	}
+	return *pointer ? i : CGLTF_ERROR_JSON;
+}
+
 static int cgltf_parse_json_animation_channel(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_animation_channel* out_channel)
 {
 	(void)options;
@@ -6193,6 +6317,10 @@ static int cgltf_parse_json_animation_channel(cgltf_options* options, jsmntok_t 
 					{
 						out_channel->target_path = cgltf_animation_path_type_weights;
 					}
+					else if (cgltf_json_strcmp(tokens+i, json_chunk, "pointer") == 0)
+					{
+						out_channel->target_path = cgltf_animation_path_type_pointer;
+					}
 					++i;
 				}
 				else if (cgltf_json_strcmp(tokens + i, json_chunk, "extras") == 0)
@@ -6201,7 +6329,34 @@ static int cgltf_parse_json_animation_channel(cgltf_options* options, jsmntok_t 
 				}
 				else if (cgltf_json_strcmp(tokens + i, json_chunk, "extensions") == 0)
 				{
-					i = cgltf_parse_json_unprocessed_extensions(options, tokens, i, json_chunk, &out_channel->extensions_count, &out_channel->extensions);
+					++i;
+					CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+					int count = tokens[i++].size;
+					if (out_channel->extensions)
+					{
+						return CGLTF_ERROR_JSON;
+					}
+					out_channel->extensions = (cgltf_extension*)cgltf_calloc(options, sizeof(cgltf_extension), count);
+					if (!out_channel->extensions)
+					{
+						return CGLTF_ERROR_NOMEM;
+					}
+					for (int e = 0; e < count; ++e)
+					{
+						CGLTF_CHECK_KEY(tokens[i]);
+						if (cgltf_json_strcmp(tokens + i, json_chunk, "KHR_animation_pointer") == 0)
+						{
+							i = cgltf_parse_json_animation_pointer(options, tokens, i + 1, json_chunk, &out_channel->target_pointer);
+						}
+						else
+						{
+							i = cgltf_parse_json_unprocessed_extension(options, tokens, i, json_chunk, &out_channel->extensions[out_channel->extensions_count++]);
+						}
+						if (i < 0)
+						{
+							return i;
+						}
+					}
 				}
 				else
 				{
@@ -6223,6 +6378,12 @@ static int cgltf_parse_json_animation_channel(cgltf_options* options, jsmntok_t 
 		{
 			return i;
 		}
+	}
+
+	if ((out_channel->target_path == cgltf_animation_path_type_pointer) != (out_channel->target_pointer != NULL) ||
+		(out_channel->target_pointer && out_channel->target_node))
+	{
+		return CGLTF_ERROR_JSON;
 	}
 
 	return i;
@@ -6841,6 +7002,7 @@ static int cgltf_fixup_pointers(cgltf_data* data)
 		CGLTF_PTRFIXUP(data->materials[i].specular.specular_texture.texture, data->textures, data->textures_count);
 		CGLTF_PTRFIXUP(data->materials[i].specular.specular_color_texture.texture, data->textures, data->textures_count);
 
+		CGLTF_PTRFIXUP(data->materials[i].retroreflection.retroreflection_texture.texture, data->textures, data->textures_count);
 		CGLTF_PTRFIXUP(data->materials[i].transmission.transmission_texture.texture, data->textures, data->textures_count);
 
 		CGLTF_PTRFIXUP(data->materials[i].volume.thickness_texture.texture, data->textures, data->textures_count);

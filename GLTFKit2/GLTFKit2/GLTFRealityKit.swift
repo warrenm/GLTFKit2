@@ -362,7 +362,7 @@ fileprivate struct PackedFloat3View {
 class GLTFRealityKitResourceContext {
     static let textureCoordinateSemantics: [MeshBuffers.Semantic<SIMD2<Float>>] = {
         #if compiler(>=6.4)
-        if #available(macOS 27.0, iOS 27.0, macCatalyst 27.0, tvOS 27.0, visionOS 27.0, *) {
+        if #available(macOS 27.0, iOS 27.0, tvOS 27.0, visionOS 27.0, *) {
             return [MeshBuffers.textureCoordinates, MeshBuffers.textureCoordinates1,
                     MeshBuffers.textureCoordinates2, MeshBuffers.textureCoordinates3,
                     MeshBuffers.textureCoordinates4, MeshBuffers.textureCoordinates5,
@@ -371,7 +371,6 @@ class GLTFRealityKitResourceContext {
         #endif
         return [MeshBuffers.textureCoordinates]
     }()
-
 
     enum ColorMask : Int {
         case red
@@ -663,6 +662,7 @@ public class GLTFRealityKitLoader {
 
         if #available(macOS 14.0, iOS 17.0, visionOS 2.0, *) {
             for animation in asset?.animations ?? [] {
+                guard animation.channels.contains(where: { $0.target.node != nil }) else { continue }
                 let rkAnimation = try? convert(animation: animation)
                 rkAnimation?.store(in: rootEntity)
             }
@@ -695,7 +695,7 @@ public class GLTFRealityKitLoader {
         }
         #endif
 
-        if let gltfMesh = gltfNode.mesh,
+        if gltfNode.isEffectivelyVisible, let gltfMesh = gltfNode.mesh,
            let meshComponent = try convert(mesh: gltfMesh, skeleton: skeleton, context: context) {
             nodeEntity.components.set(meshComponent)
             #if compiler(>=6.0)
@@ -719,7 +719,7 @@ public class GLTFRealityKitLoader {
 
         #if compiler(>=6.4) && (os(iOS) || os(visionOS) || os(macOS)) && !targetEnvironment(simulator)
         if #available(macOS 27.0, iOS 27.0, visionOS 27.0, *) {
-            if let gltfMesh = gltfNode.mesh {
+            if gltfNode.isEffectivelyVisible, let gltfMesh = gltfNode.mesh {
                 // Gaussian splats aren't meshes, so we handle them separately, creating an
                 // individual splat entity per splat primitive.
                 let splatPrimitives = gltfMesh.primitives.filter { $0.gaussianSplatting != nil }
@@ -746,7 +746,7 @@ public class GLTFRealityKitLoader {
         #endif
 
         if #available(visionOS 2.0, *) {
-            if let gltfLight = gltfNode.light {
+            if gltfNode.isEffectivelyVisible, let gltfLight = gltfNode.light {
                 switch gltfLight.type {
                 case .directional:
                     nodeEntity.components.set(convert(directionalLight: gltfLight))

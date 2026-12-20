@@ -44,6 +44,7 @@ GLTFAnimationPath const GLTFAnimationPathTranslation = @"translation";
 GLTFAnimationPath const GLTFAnimationPathRotation = @"rotation";
 GLTFAnimationPath const GLTFAnimationPathScale = @"scale";
 GLTFAnimationPath const GLTFAnimationPathWeights = @"weights";
+GLTFAnimationPath const GLTFAnimationPathPointer = @"pointer";
 
 GLTFGaussianSplattingKernel const GLTFGaussianSplattingKernelEllipse = @"ellipse";
 GLTFGaussianSplattingColorSpace const GLTFGaussianSplattingColorSpaceRec709Linear = @"lin_rec709_display";
@@ -292,18 +293,8 @@ static NSString *_Nullable GLTFCreateUTIForMediaType(NSString *mediaType) {
     if ([mediaType isEqualToString:GLTFMediaTypeKTX2]) {
         return @"org.khronos.ktx2";
     }
-#if defined(TARGET_OS_VISION) && TARGET_OS_VISION
     UTType *_Nullable type = [UTType typeWithMIMEType:mediaType];
     return type.identifier;
-#else
-    if (@available(macos 11.0, iOS 14.0, tvOS 14.0, *)) {
-        UTType *_Nullable type = [UTType typeWithMIMEType:mediaType];
-        return type.identifier;
-    } else {
-        CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType, (__bridge CFStringRef)mediaType, NULL);
-        return (__bridge_transfer NSString *)uti;
-    }
-#endif
 }
 
 NSData *GLTFCreateImageDataFromDataURI(NSString *uriData, NSString **outMediaType) {
@@ -863,6 +854,9 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
 @implementation GLTFClearcoatParams
 @end
 
+@implementation GLTFRetroreflectionParams
+@end
+
 @implementation GLTFSheenParams
 
 - (instancetype)init {
@@ -1102,9 +1096,33 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
         _rotation = simd_quaternion(0.0f, 0.0f, 0.0f, 1.0f);
         _scale = simd_make_float3(1.0f, 1.0f, 1.0f);
         _translation = simd_make_float3(0.0f, 0.0f, 0.0f);
+        _hoverable = YES;
+        _selectable = YES;
+        _visible = YES;
         _childNodes = @[];
     }
     return self;
+}
+
+- (BOOL)isEffectivelyHoverable {
+    for (GLTFNode *node = self; node; node = node.parentNode) {
+        if (!node.hoverable) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)isEffectivelySelectable {
+    for (GLTFNode *node = self; node; node = node.parentNode) {
+        if (!node.selectable) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)isEffectivelyVisible {
+    for (GLTFNode *node = self; node; node = node.parentNode) {
+        if (!node.visible) return NO;
+    }
+    return YES;
 }
 
 - (void)setChildNodes:(NSArray<GLTFNode *> *)childNodes {

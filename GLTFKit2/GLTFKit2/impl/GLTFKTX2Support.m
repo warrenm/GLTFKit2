@@ -18,21 +18,6 @@ static BOOL GLTFMetalDeviceSupportsETC(id<MTLDevice> device) {
                [device supportsFamily:MTLGPUFamilyApple3] ||
                [device supportsFamily:MTLGPUFamilyApple2];
     }
-#if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
-    if (@available(iOS 12.0, *)) {
-        return [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily5_v1] ||
-               [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily4_v1] ||
-               [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily3_v1] ||
-               [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily2_v1] ||
-               [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily1_v1];
-    }
-#endif
-#if TARGET_OS_TV
-    if (@available(tvOS 12.0, *)) {
-        return [device supportsFeatureSet:MTLFeatureSet_tvOS_GPUFamily1_v1] ||
-               [device supportsFeatureSet:MTLFeatureSet_tvOS_GPUFamily2_v1];
-    }
-#endif
     return NO;
 }
 
@@ -46,20 +31,6 @@ static BOOL GLTFMetalDeviceSupportsASTC(id<MTLDevice> device) {
                [device supportsFamily:MTLGPUFamilyApple3] ||
                [device supportsFamily:MTLGPUFamilyApple2];
     }
-#if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
-    if (@available(iOS 12.0, *)) {
-        return [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily5_v1] ||
-               [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily4_v1] ||
-               [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily3_v1] ||
-               [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily2_v1];
-    }
-#endif
-#if TARGET_OS_TV
-    if (@available(tvOS 12.0, *)) {
-        return [device supportsFeatureSet:MTLFeatureSet_tvOS_GPUFamily1_v1] ||
-               [device supportsFeatureSet:MTLFeatureSet_tvOS_GPUFamily2_v1];
-    }
-#endif
     return NO;
 }
 

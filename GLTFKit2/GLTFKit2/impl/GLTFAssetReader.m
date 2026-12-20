@@ -84,6 +84,8 @@ static NSString *GLTFTargetPathForPath(cgltf_animation_path_type path) {
             return GLTFAnimationPathScale;
         case cgltf_animation_path_type_translation:
             return GLTFAnimationPathTranslation;
+        case cgltf_animation_path_type_pointer:
+            return GLTFAnimationPathPointer;
         case cgltf_animation_path_type_weights:
             return GLTFAnimationPathWeights;
         default:
@@ -885,6 +887,14 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
             }
             material.clearcoat = clearcoat;
         }
+        if (m->has_retroreflection) {
+            GLTFRetroreflectionParams *retroreflection = [GLTFRetroreflectionParams new];
+            retroreflection.retroreflectionFactor = m->retroreflection.retroreflection_factor;
+            if (m->retroreflection.retroreflection_texture.texture) {
+                retroreflection.retroreflectionTexture = [self textureParamsFromTextureView:&m->retroreflection.retroreflection_texture];
+            }
+            material.retroreflection = retroreflection;
+        }
         if (m->has_sheen) {
             GLTFSheenParams *sheen = [GLTFSheenParams new];
             const cgltf_float *sheenColorFactor = m->sheen.sheen_color_factor;
@@ -1138,6 +1148,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     for (int i = 0; i < gltf->nodes_count; ++i) {
         cgltf_node *n = gltf->nodes + i;
         GLTFNode *node = [GLTFNode new];
+        node.hoverable = n->hoverable;
+        node.selectable = n->selectable;
+        node.visible = n->visible;
         if (n->camera) {
             size_t cameraIndex = cgltf_camera_index(gltf, n->camera);
             node.camera = self.asset.cameras[cameraIndex];
@@ -1283,6 +1296,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
             cgltf_animation_channel *c = a->channels + j;
             NSString *targetPath = GLTFTargetPathForPath(c->target_path);
             GLTFAnimationTarget *target = [[GLTFAnimationTarget alloc] initWithPath:targetPath];
+            if (c->target_pointer) {
+                target.pointer = GLTFUnescapeJSONString(c->target_pointer);
+            }
             if (c->target_node) {
                 size_t targetIndex = cgltf_node_index(gltf, c->target_node);
                 GLTFNode *targetNode = self.asset.nodes[targetIndex];
@@ -1332,15 +1348,17 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         GLTFExtensionEXTMeshoptCompression,
         @"EXT_mesh_gpu_instancing",
         @"EXT_texture_webp",
-        @"KHR_emissive_strength",
+        @"KHR_animation_pointer",
         @"KHR_gaussian_splatting",
         @"KHR_lights_punctual",
         @"KHR_materials_anisotropy",
         @"KHR_materials_clearcoat",
         @"KHR_materials_diffuse_transmission",
         @"KHR_materials_dispersion",
+        @"KHR_materials_emissive_strength",
         @"KHR_materials_ior",
         @"KHR_materials_iridescence",
+        @"KHR_materials_retroreflection",
         @"KHR_materials_sheen",
         @"KHR_materials_specular",
         @"KHR_materials_transmission",
@@ -1348,6 +1366,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         @"KHR_materials_variants",
         @"KHR_materials_volume",
         @"KHR_mesh_quantization",
+        @"KHR_node_hoverability",
+        @"KHR_node_selectability",
+        @"KHR_node_visibility",
         @"KHR_texture_transform",
         @"KHR_materials_pbrSpecularGlossiness", // deprecated
         nil

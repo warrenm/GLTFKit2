@@ -7,7 +7,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ aNotification: Notification) {
         // Uncomment this to register the sample Draco decompressor.
         // You must also link against Draco in your target.
-        //GLTFAsset.dracoDecompressorClassName = "DracoDecompressor"
+        GLTFAsset.dracoDecompressorClassName = "DracoDecompressor"
+        guard let _ = NSClassFromString(GLTFAsset.dracoDecompressorClassName) else {
+            fatalError("Failed to find Draco decompression plugin class at runtime; make sure Draco and the plugin class are linked in this target")
+        }
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {

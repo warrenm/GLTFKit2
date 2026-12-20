@@ -90,6 +90,11 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 #define CGLTF_EXTENSION_FLAG_TEXTURE_WEBP          (1 << 18)
 #define CGLTF_EXTENSION_FLAG_MATERIALS_DIFFUSE_TRANSMISSION (1 << 19)
 #define CGLTF_EXTENSION_FLAG_GAUSSIAN_SPLATTING     (1 << 20)
+#define CGLTF_EXTENSION_FLAG_NODE_HOVERABILITY (1 << 21)
+#define CGLTF_EXTENSION_FLAG_NODE_SELECTABILITY (1 << 22)
+#define CGLTF_EXTENSION_FLAG_NODE_VISIBILITY (1 << 23)
+#define CGLTF_EXTENSION_FLAG_MATERIALS_RETROREFLECTION (1 << 24)
+#define CGLTF_EXTENSION_FLAG_ANIMATION_POINTER (1 << 25)
 
 typedef struct {
 	char* buffer;
@@ -635,6 +640,10 @@ static void cgltf_write_material(cgltf_write_context* context, const cgltf_mater
 		context->extension_flags |= CGLTF_EXTENSION_FLAG_MATERIALS_CLEARCOAT;
 	}
 
+	if (material->has_retroreflection)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_MATERIALS_RETROREFLECTION;
+	}
 	if (material->has_transmission)
 	{
 		context->extension_flags |= CGLTF_EXTENSION_FLAG_MATERIALS_TRANSMISSION;
@@ -700,7 +709,7 @@ static void cgltf_write_material(cgltf_write_context* context, const cgltf_mater
 		cgltf_write_line(context, "}");
 	}
 
-	if (material->unlit || material->has_pbr_specular_glossiness || material->has_clearcoat || material->has_ior || material->has_specular || material->has_transmission || material->has_sheen || material->has_volume || material->has_emissive_strength || material->has_iridescence || material->has_anisotropy || material->has_dispersion || material->has_diffuse_transmission)
+	if (material->unlit || material->has_pbr_specular_glossiness || material->has_clearcoat || material->has_ior || material->has_specular || material->has_transmission || material->has_retroreflection || material->has_sheen || material->has_volume || material->has_emissive_strength || material->has_iridescence || material->has_anisotropy || material->has_dispersion || material->has_diffuse_transmission)
 	{
 		cgltf_write_line(context, "\"extensions\": {");
 		if (material->has_clearcoat)
@@ -732,6 +741,14 @@ static void cgltf_write_material(cgltf_write_context* context, const cgltf_mater
 			{
 				cgltf_write_floatarrayprop(context, "specularColorFactor", params->specular_color_factor, 3);
 			}
+			cgltf_write_line(context, "}");
+		}
+		if (material->has_retroreflection)
+		{
+			const cgltf_retroreflection* params = &material->retroreflection;
+			cgltf_write_line(context, "\"KHR_materials_retroreflection\": {");
+			CGLTF_WRITE_TEXTURE_INFO("retroreflectionTexture", params->retroreflection_texture);
+			cgltf_write_floatprop(context, "retroreflectionFactor", params->retroreflection_factor, 0.0f);
 			cgltf_write_line(context, "}");
 		}
 		if (material->has_transmission)
@@ -917,6 +934,8 @@ static const char* cgltf_write_str_path_type(cgltf_animation_path_type path_type
 		return "rotation";
 	case cgltf_animation_path_type_scale:
 		return "scale";
+	case cgltf_animation_path_type_pointer:
+		return "pointer";
 	case cgltf_animation_path_type_weights:
 		return "weights";
 	default:
@@ -968,6 +987,15 @@ static void cgltf_write_animation_channel(cgltf_write_context* context, const cg
 	cgltf_write_line(context, "\"target\": {");
 	CGLTF_WRITE_IDXPROP("node", animation_channel->target_node, context->data->nodes);
 	cgltf_write_path_type(context, "path", animation_channel->target_path);
+	if (animation_channel->target_path == cgltf_animation_path_type_pointer)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_ANIMATION_POINTER;
+		cgltf_write_line(context, "\"extensions\": {");
+		cgltf_write_line(context, "\"KHR_animation_pointer\": {");
+		cgltf_write_strprop(context, "pointer", animation_channel->target_pointer);
+		cgltf_write_line(context, "}");
+		cgltf_write_line(context, "}");
+	}
 	cgltf_write_line(context, "}");
 	cgltf_write_extras(context, &animation_channel->extras);
 	cgltf_write_line(context, "}");
@@ -1039,9 +1067,36 @@ static void cgltf_write_node(cgltf_write_context* context, const cgltf_node* nod
 		CGLTF_WRITE_IDXPROP("skin", node->skin, context->data->skins);
 	}
 
-	bool has_extension = node->light || (node->has_mesh_gpu_instancing && node->mesh_gpu_instancing.attributes_count > 0);
+	bool has_extension = node->has_node_hoverability ||
+		node->has_node_selectability ||
+		node->has_node_visibility ||
+		node->light || (node->has_mesh_gpu_instancing && node->mesh_gpu_instancing.attributes_count > 0);
 	if(has_extension)
 		cgltf_write_line(context, "\"extensions\": {");
+
+	if (node->has_node_hoverability)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_NODE_HOVERABILITY;
+		cgltf_write_line(context, "\"KHR_node_hoverability\": {");
+		cgltf_write_boolprop_optional(context, "hoverable", (bool)node->hoverable, true);
+		cgltf_write_line(context, "}");
+	}
+
+	if (node->has_node_selectability)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_NODE_SELECTABILITY;
+		cgltf_write_line(context, "\"KHR_node_selectability\": {");
+		cgltf_write_boolprop_optional(context, "selectable", (bool)node->selectable, true);
+		cgltf_write_line(context, "}");
+	}
+
+	if (node->has_node_visibility)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_NODE_VISIBILITY;
+		cgltf_write_line(context, "\"KHR_node_visibility\": {");
+		cgltf_write_boolprop_optional(context, "visible", (bool)node->visible, true);
+		cgltf_write_line(context, "}");
+	}
 
 	if (node->light)
 	{
@@ -1282,6 +1337,9 @@ cgltf_result cgltf_write_file(const cgltf_options* options, const char* path, co
 
 static void cgltf_write_extensions(cgltf_write_context* context, uint32_t extension_flags)
 {
+	if (extension_flags & CGLTF_EXTENSION_FLAG_ANIMATION_POINTER) {
+		cgltf_write_stritem(context, "KHR_animation_pointer");
+	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_TEXTURE_TRANSFORM) {
 		cgltf_write_stritem(context, "KHR_texture_transform");
 	}
@@ -1305,6 +1363,9 @@ static void cgltf_write_extensions(cgltf_write_context* context, uint32_t extens
 	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_MATERIALS_SPECULAR) {
 		cgltf_write_stritem(context, "KHR_materials_specular");
+	}
+	if (extension_flags & CGLTF_EXTENSION_FLAG_MATERIALS_RETROREFLECTION) {
+		cgltf_write_stritem(context, "KHR_materials_retroreflection");
 	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_MATERIALS_TRANSMISSION) {
 		cgltf_write_stritem(context, "KHR_materials_transmission");
@@ -1335,6 +1396,15 @@ static void cgltf_write_extensions(cgltf_write_context* context, uint32_t extens
 	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_MATERIALS_ANISOTROPY) {
 		cgltf_write_stritem(context, "KHR_materials_anisotropy");
+	}
+	if (extension_flags & CGLTF_EXTENSION_FLAG_NODE_HOVERABILITY) {
+		cgltf_write_stritem(context, "KHR_node_hoverability");
+	}
+	if (extension_flags & CGLTF_EXTENSION_FLAG_NODE_SELECTABILITY) {
+		cgltf_write_stritem(context, "KHR_node_selectability");
+	}
+	if (extension_flags & CGLTF_EXTENSION_FLAG_NODE_VISIBILITY) {
+		cgltf_write_stritem(context, "KHR_node_visibility");
 	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_MESH_GPU_INSTANCING) {
 		cgltf_write_stritem(context, "EXT_mesh_gpu_instancing");
@@ -1530,6 +1600,19 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 		}
 
 		cgltf_write_line(context, "}");
+	}
+
+	// Pointer channels may be optional alongside ordinary node channels.
+	if (context->extension_flags & CGLTF_EXTENSION_FLAG_ANIMATION_POINTER)
+	{
+		for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
+		{
+			if (strcmp(data->extensions_required[i], "KHR_animation_pointer") == 0)
+			{
+				context->required_extension_flags |= CGLTF_EXTENSION_FLAG_ANIMATION_POINTER;
+				break;
+			}
+		}
 	}
 
 	if (context->extension_flags != 0)

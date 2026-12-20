@@ -148,23 +148,30 @@ Below is a checklist of glTF features and their current level of support.
 #### Extensions
  - [x] EXT_mesh_gpu_instancing
  - [x] EXT_meshopt_compression
+ - [x] EXT_texture_webp
+ - [x] KHR_animation_pointer (import only)
  - [x] KHR_draco_mesh_compression (via plug-in)
- - [x] KHR_emissive_strength
  - [x] KHR_gaussian_splatting
+ - [ ] KHR_interactivity
  - [x] KHR_lights_punctual
  - [x] KHR_materials_anisotropy
  - [x] KHR_materials_clearcoat
  - [x] KHR_materials_diffuse_transmission
  - [x] KHR_materials_dispersion
+ - [x] KHR_materials_emissive_strength
  - [x] KHR_materials_ior
  - [x] KHR_materials_iridescence
+ - [x] KHR_materials_retroreflection
  - [x] KHR_materials_sheen
  - [x] KHR_materials_specular
  - [x] KHR_materials_transmission
  - [x] KHR_materials_unlit
- - [ ] KHR_materials_variants
+ - [x] KHR_materials_variants
  - [x] KHR_materials_volume
  - [x] KHR_mesh_quantization
+ - [x] KHR_node_hoverability
+ - [x] KHR_node_selectability
+ - [x] KHR_node_visibility
  - [x] KHR_texture_basisu
  - [x] KHR_texture_transform
  - [ ] KHR_xmp_json_ld
