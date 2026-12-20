@@ -227,6 +227,7 @@ typedef enum cgltf_animation_path_type {
 	cgltf_animation_path_type_rotation,
 	cgltf_animation_path_type_scale,
 	cgltf_animation_path_type_weights,
+	cgltf_animation_path_type_pointer,
 	cgltf_animation_path_type_max_enum
 } cgltf_animation_path_type;
 
@@ -761,6 +762,7 @@ typedef struct cgltf_animation_channel {
 	cgltf_animation_sampler* sampler;
 	cgltf_node* target_node;
 	cgltf_animation_path_type target_path;
+	char* target_pointer;
 	cgltf_extras extras;
 	cgltf_size extensions_count;
 	cgltf_extension* extensions;
@@ -2118,6 +2120,7 @@ void cgltf_free(cgltf_data* data)
 
 		for (cgltf_size j = 0; j <  data->animations[i].channels_count; ++j)
 		{
+			data->memory.free_func(data->memory.user_data, data->animations[i].channels[j].target_pointer);
 			cgltf_free_extensions(data, data->animations[i].channels[j].extensions, data->animations[i].channels[j].extensions_count);
 			cgltf_free_extras(data, &data->animations[i].channels[j].extras);
 		}
@@ -6235,6 +6238,29 @@ static int cgltf_parse_json_animation_sampler(cgltf_options* options, jsmntok_t 
 	return i;
 }
 
+static int cgltf_parse_json_animation_pointer(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, char** pointer)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int count = tokens[i++].size;
+	for (int j = 0; j < count; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		if (cgltf_json_strcmp(tokens + i, json_chunk, "pointer") == 0)
+		{
+			i = cgltf_parse_json_string(options, tokens, i + 1, json_chunk, pointer);
+		}
+		else
+		{
+			i = cgltf_skip_json(tokens, i + 1);
+		}
+		if (i < 0)
+		{
+			return i;
+		}
+	}
+	return *pointer ? i : CGLTF_ERROR_JSON;
+}
+
 static int cgltf_parse_json_animation_channel(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_animation_channel* out_channel)
 {
 	(void)options;
@@ -6291,6 +6317,10 @@ static int cgltf_parse_json_animation_channel(cgltf_options* options, jsmntok_t 
 					{
 						out_channel->target_path = cgltf_animation_path_type_weights;
 					}
+					else if (cgltf_json_strcmp(tokens+i, json_chunk, "pointer") == 0)
+					{
+						out_channel->target_path = cgltf_animation_path_type_pointer;
+					}
 					++i;
 				}
 				else if (cgltf_json_strcmp(tokens + i, json_chunk, "extras") == 0)
@@ -6299,7 +6329,34 @@ static int cgltf_parse_json_animation_channel(cgltf_options* options, jsmntok_t 
 				}
 				else if (cgltf_json_strcmp(tokens + i, json_chunk, "extensions") == 0)
 				{
-					i = cgltf_parse_json_unprocessed_extensions(options, tokens, i, json_chunk, &out_channel->extensions_count, &out_channel->extensions);
+					++i;
+					CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+					int count = tokens[i++].size;
+					if (out_channel->extensions)
+					{
+						return CGLTF_ERROR_JSON;
+					}
+					out_channel->extensions = (cgltf_extension*)cgltf_calloc(options, sizeof(cgltf_extension), count);
+					if (!out_channel->extensions)
+					{
+						return CGLTF_ERROR_NOMEM;
+					}
+					for (int e = 0; e < count; ++e)
+					{
+						CGLTF_CHECK_KEY(tokens[i]);
+						if (cgltf_json_strcmp(tokens + i, json_chunk, "KHR_animation_pointer") == 0)
+						{
+							i = cgltf_parse_json_animation_pointer(options, tokens, i + 1, json_chunk, &out_channel->target_pointer);
+						}
+						else
+						{
+							i = cgltf_parse_json_unprocessed_extension(options, tokens, i, json_chunk, &out_channel->extensions[out_channel->extensions_count++]);
+						}
+						if (i < 0)
+						{
+							return i;
+						}
+					}
 				}
 				else
 				{
@@ -6321,6 +6378,12 @@ static int cgltf_parse_json_animation_channel(cgltf_options* options, jsmntok_t 
 		{
 			return i;
 		}
+	}
+
+	if ((out_channel->target_path == cgltf_animation_path_type_pointer) != (out_channel->target_pointer != NULL) ||
+		(out_channel->target_pointer && out_channel->target_node))
+	{
+		return CGLTF_ERROR_JSON;
 	}
 
 	return i;

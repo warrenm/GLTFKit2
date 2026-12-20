@@ -94,6 +94,7 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 #define CGLTF_EXTENSION_FLAG_NODE_SELECTABILITY (1 << 22)
 #define CGLTF_EXTENSION_FLAG_NODE_VISIBILITY (1 << 23)
 #define CGLTF_EXTENSION_FLAG_MATERIALS_RETROREFLECTION (1 << 24)
+#define CGLTF_EXTENSION_FLAG_ANIMATION_POINTER (1 << 25)
 
 typedef struct {
 	char* buffer;
@@ -933,6 +934,8 @@ static const char* cgltf_write_str_path_type(cgltf_animation_path_type path_type
 		return "rotation";
 	case cgltf_animation_path_type_scale:
 		return "scale";
+	case cgltf_animation_path_type_pointer:
+		return "pointer";
 	case cgltf_animation_path_type_weights:
 		return "weights";
 	default:
@@ -984,6 +987,15 @@ static void cgltf_write_animation_channel(cgltf_write_context* context, const cg
 	cgltf_write_line(context, "\"target\": {");
 	CGLTF_WRITE_IDXPROP("node", animation_channel->target_node, context->data->nodes);
 	cgltf_write_path_type(context, "path", animation_channel->target_path);
+	if (animation_channel->target_path == cgltf_animation_path_type_pointer)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_ANIMATION_POINTER;
+		cgltf_write_line(context, "\"extensions\": {");
+		cgltf_write_line(context, "\"KHR_animation_pointer\": {");
+		cgltf_write_strprop(context, "pointer", animation_channel->target_pointer);
+		cgltf_write_line(context, "}");
+		cgltf_write_line(context, "}");
+	}
 	cgltf_write_line(context, "}");
 	cgltf_write_extras(context, &animation_channel->extras);
 	cgltf_write_line(context, "}");
@@ -1325,6 +1337,9 @@ cgltf_result cgltf_write_file(const cgltf_options* options, const char* path, co
 
 static void cgltf_write_extensions(cgltf_write_context* context, uint32_t extension_flags)
 {
+	if (extension_flags & CGLTF_EXTENSION_FLAG_ANIMATION_POINTER) {
+		cgltf_write_stritem(context, "KHR_animation_pointer");
+	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_TEXTURE_TRANSFORM) {
 		cgltf_write_stritem(context, "KHR_texture_transform");
 	}
@@ -1585,6 +1600,19 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 		}
 
 		cgltf_write_line(context, "}");
+	}
+
+	// Pointer channels may be optional alongside ordinary node channels.
+	if (context->extension_flags & CGLTF_EXTENSION_FLAG_ANIMATION_POINTER)
+	{
+		for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
+		{
+			if (strcmp(data->extensions_required[i], "KHR_animation_pointer") == 0)
+			{
+				context->required_extension_flags |= CGLTF_EXTENSION_FLAG_ANIMATION_POINTER;
+				break;
+			}
+		}
 	}
 
 	if (context->extension_flags != 0)

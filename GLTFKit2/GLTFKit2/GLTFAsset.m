@@ -44,6 +44,7 @@ GLTFAnimationPath const GLTFAnimationPathTranslation = @"translation";
 GLTFAnimationPath const GLTFAnimationPathRotation = @"rotation";
 GLTFAnimationPath const GLTFAnimationPathScale = @"scale";
 GLTFAnimationPath const GLTFAnimationPathWeights = @"weights";
+GLTFAnimationPath const GLTFAnimationPathPointer = @"pointer";
 
 GLTFGaussianSplattingKernel const GLTFGaussianSplattingKernelEllipse = @"ellipse";
 GLTFGaussianSplattingColorSpace const GLTFGaussianSplattingColorSpaceRec709Linear = @"lin_rec709_display";
