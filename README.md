@@ -150,6 +150,7 @@ Below is a checklist of glTF features and their current level of support.
  - [x] EXT_meshopt_compression
  - [x] KHR_draco_mesh_compression (via plug-in)
  - [x] KHR_emissive_strength
+ - [x] KHR_gaussian_splatting
  - [x] KHR_lights_punctual
  - [x] KHR_materials_anisotropy
  - [x] KHR_materials_clearcoat
@@ -180,7 +181,7 @@ Pull requests are welcome, but will be audited strictly in order to maintain cod
 
 ## License
 
-    Copyright (c) 2021—2024 Warren Moore
+    Copyright (c) 2021—2027 Warren Moore
 
     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
     documentation files (the "Software"), to deal in the Software without restriction, including without limitation the

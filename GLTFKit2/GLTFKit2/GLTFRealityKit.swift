@@ -1,5 +1,3 @@
-#if !os(tvOS)
-
 import RealityKit
 import Accelerate
 import ModelIO
@@ -10,6 +8,13 @@ typealias PlatformColor = NSColor
 typealias PlatformColor = UIColor
 #endif
 
+fileprivate enum GLTFGaussianSplattingAttribute: String {
+    case rotation = "KHR_gaussian_splatting:ROTATION"
+    case scale = "KHR_gaussian_splatting:SCALE"
+    case opacity = "KHR_gaussian_splatting:OPACITY"
+    case shDegree0Coeff0 = "KHR_gaussian_splatting:SH_DEGREE_0_COEF_0"
+}
+
 // Omit support for RealityKit entirely on platforms (such as macOS 11 Big Sur)
 // that don't have the required API or language features from the RealityKit 2
 // era.
@@ -17,7 +22,11 @@ typealias PlatformColor = UIColor
 // minimum supported SDKs (macOS 12 Monterey, iOS 15, etc.), but we lack the
 // tools necessary to do so, so we fall back on compiler version.
 // https://forums.swift.org/t/do-we-need-something-like-if-available/40349/34
-#if compiler(>=5.6)
+#if compiler(>=5.6) || (compiler(>6.3) && os(tvOS))
+
+fileprivate func alignUp(_ value: Int, _ alignment: Int = 16) -> Int {
+    return (value + alignment - 1) & ~(alignment - 1)
+}
 
 func packedStride(for accessor: GLTFAccessor) -> Int {
     var size = 0
@@ -355,7 +364,27 @@ fileprivate class UniqueNameGenerator {
     }
 }
 
-@available(macOS 12.0, iOS 15.0, *)
+fileprivate struct PackedFloat3View {
+    private let data: Data
+    private let count: Int
+
+    init(_ data: Data) {
+        self.data = data
+        self.count = data.count / (MemoryLayout<Float>.stride * 3)
+    }
+
+    subscript(i: Int) -> SIMD3<Float> {
+        precondition(i < count)
+        let base = i * MemoryLayout<Float>.stride * 3
+        return data.withUnsafeBytes { bytes in
+            SIMD3<Float>(bytes.load(fromByteOffset: base,     as: Float.self),
+                         bytes.load(fromByteOffset: base + 4, as: Float.self),
+                         bytes.load(fromByteOffset: base + 8, as: Float.self))
+        }
+    }
+}
+
+@available(macOS 12.0, iOS 15.0, tvOS 26.0, *)
 class GLTFRealityKitResourceContext {
     enum ColorMask : Int {
         case red
@@ -472,7 +501,14 @@ class GLTFRealityKitResourceContext {
                 singleChannelImage(from: originalImage, channels: channels) else { return nil }
 
         let options = TextureResource.CreateOptions(semantic: semantic)
-        guard let resource = try? TextureResource.generate(from: sourceImage, options: options) else { return nil }
+        let resource: TextureResource?
+        #if !os(tvOS)
+        resource = try? TextureResource.generate(from: sourceImage, options: options)
+        #else
+        // TODO: Consolidate into this newer initializer when we drop support for <visionOS 2.0, <macOS 15.0, and <iOS 18.0
+        resource = try? TextureResource(image: sourceImage, options: options)
+        #endif
+        guard let resource else { return nil }
         if textureResourcesForImageIdentifiers[gltfImage.identifier] != nil {
             textureResourcesForImageIdentifiers[gltfImage.identifier]!.append((resource, channels))
         } else {
@@ -539,7 +575,7 @@ class GLTFRealityKitResourceContext {
     }
 }
 
-@available(macOS 12.0, iOS 15.0, *)
+@available(macOS 12.0, iOS 15.0, tvOS 26.0, *)
 extension GLTFNode {
     var bindPath: BindTarget.EntityPath {
         if let parent = self.parent {
@@ -549,7 +585,7 @@ extension GLTFNode {
     }
 }
 
-@available(iOS 13.0, *)
+@available(iOS 13.0, tvOS 26.0, *)
 fileprivate extension GLTFTransformSampler {
     func transform(at time: Float) -> Transform {
         let translation = translation.value(at: time)
@@ -559,7 +595,7 @@ fileprivate extension GLTFTransformSampler {
     }
 }
 
-@available(macOS 12.0, iOS 15.0, *)
+@available(macOS 12.0, iOS 15.0, tvOS 26.0, *)
 public class GLTFRealityKitLoader {
 
 #if os(macOS)
@@ -579,7 +615,7 @@ public class GLTFRealityKitLoader {
             }
         } else {
             throw NSError(domain: GLTFErrorDomain,
-                          code: 1020,
+                          code: GLTFErrorCodeNoDefaultScene,
                           userInfo: [ NSLocalizedDescriptionKey : "The glTF asset did not specify a default scene" ])
         }
     }
@@ -658,6 +694,34 @@ public class GLTFRealityKitLoader {
            let meshComponent = try convert(mesh: gltfMesh, skeleton: skeleton, context: context) {
             nodeEntity.components.set(meshComponent)
         }
+
+        #if compiler(>=6.4) && (os(iOS) || os(visionOS) || os(macOS)) && !targetEnvironment(simulator)
+        if #available(macOS 27.0, iOS 27.0, visionOS 27.0, *) {
+            if let gltfMesh = gltfNode.mesh {
+                // Gaussian splats aren't meshes, so we handle them separately, creating an
+                // individual splat entity per splat primitive.
+                let splatPrimitives = gltfMesh.primitives.filter { $0.gaussianSplatting != nil }
+                for primitive in splatPrimitives {
+                    let (splatResource, splatBounds) = try convert(splatPrimitive: primitive)
+                    let splatEntity = Entity()
+                    splatEntity.components.set(GaussianSplatComponent(splatResource))
+                    assert(splatEntity.components.has(GaussianSplatComponent.self))
+                    nodeEntity.addChild(splatEntity)
+                    // These nodes are temporary; they give the splat entity a visible extent, because
+                    // by default, splats are not factored into entities' visible bounds.
+                    var boundingMaterial = UnlitMaterial(color: .white)
+                    boundingMaterial.blending = .transparent(opacity: 0.002)
+                    let boundingBox = MeshResource.generateBox(size: 0.001)
+                    let minBoundingEntity = ModelEntity(mesh: boundingBox, materials: [boundingMaterial])
+                    minBoundingEntity.transform.translation = splatBounds.min
+                    nodeEntity.addChild(minBoundingEntity)
+                    let maxBoundingEntity = ModelEntity(mesh: boundingBox, materials: [boundingMaterial])
+                    maxBoundingEntity.transform.translation = splatBounds.max
+                    nodeEntity.addChild(maxBoundingEntity)
+                }
+            }
+        }
+        #endif
 
         if #available(visionOS 2.0, *) {
             if let gltfLight = gltfNode.light {
@@ -838,6 +902,153 @@ public class GLTFRealityKitLoader {
 
         return part
     }
+
+    #if compiler(>=6.4) && (os(macOS) || os(iOS) || os(visionOS)) && !targetEnvironment(simulator)
+    @available(macOS 27.0, iOS 27.0, visionOS 27.0, *)
+    @MainActor func convert(splatPrimitive gltfPrimitive: GLTFPrimitive) throws -> (GaussianSplatResource, BoundingBox) {
+        guard let positionAttribute = gltfPrimitive.attribute(forName: GLTFAttributeSemantic.position.rawValue) else {
+            throw NSError(domain: GLTFErrorDomain,
+                          code: GLTFErrorCodeRequiredAttributeMissing,
+                          userInfo: [ NSLocalizedDescriptionKey : "A Gaussian splatting primitive did not contain required attribute POSITION" ])
+        }
+        guard let rotationAttribute = gltfPrimitive.attribute(forName: GLTFGaussianSplattingAttribute.rotation.rawValue) else {
+            throw NSError(domain: GLTFErrorDomain,
+                          code: GLTFErrorCodeRequiredAttributeMissing,
+                          userInfo: [ NSLocalizedDescriptionKey : "A Gaussian splatting primitive did not contain required attribute KHR_gaussian_splatting:ROTATION" ])
+        }
+        guard let scaleAttribute = gltfPrimitive.attribute(forName: GLTFGaussianSplattingAttribute.scale.rawValue) else {
+            throw NSError(domain: GLTFErrorDomain,
+                          code: GLTFErrorCodeRequiredAttributeMissing,
+                          userInfo: [ NSLocalizedDescriptionKey : "A Gaussian splatting primitive did not contain required attribute KHR_gaussian_splatting:SCALE" ])
+        }
+        guard let opacityAttribute = gltfPrimitive.attribute(forName: GLTFGaussianSplattingAttribute.opacity.rawValue) else {
+            throw NSError(domain: GLTFErrorDomain,
+                          code: GLTFErrorCodeRequiredAttributeMissing,
+                          userInfo: [ NSLocalizedDescriptionKey : "A Gaussian splatting primitive did not contain required attribute KHR_gaussian_splatting:OPACITY" ])
+        }
+        let splatCount = positionAttribute.accessor.count
+        let positionBuffer = try makeSplatBuffer(for: positionAttribute.accessor)
+        let rotationBuffer = try makeRotationBuffer(for: rotationAttribute.accessor)
+        let scaleBuffer    = try makeSplatBuffer(for: scaleAttribute.accessor)
+        let opacityBuffer  = try makeSplatBuffer(for: opacityAttribute.accessor)
+        let sphericalHarmonics = try packedSphericalHarmonics(for: gltfPrimitive)
+        let resource = try GaussianSplatResource(.init(count: splatCount,
+                                                       position: .init(buffer: positionBuffer,
+                                                                       format: .float3,
+                                                                       stride: MemoryLayout<Float>.stride * 3,
+                                                                       offset: 0),
+                                                       scale: .init(buffer: scaleBuffer,
+                                                                    format: .float3,
+                                                                    stride: MemoryLayout<Float>.stride * 3,
+                                                                    offset: 0),
+                                                       rotation: .init(buffer: rotationBuffer,
+                                                                       format: .float4,
+                                                                       stride: MemoryLayout<Float>.stride * 4,
+                                                                       offset: 0),
+                                                       opacity: .init(buffer: opacityBuffer,
+                                                                      format: .float,
+                                                                      stride: MemoryLayout<Float>.stride,
+                                                                      offset: 0),
+                                                       sphericalHarmonics: sphericalHarmonics))
+        if let gs = gltfPrimitive.gaussianSplatting {
+            let colorSpace = gs.colorSpace == .rec709Linear ? CGColorSpace.linearSRGB : CGColorSpace.sRGB
+            resource.colorSpace = CGColorSpace(name: colorSpace)!
+            // These values are the defaults for KHR_gaussian_splatting and can be updated
+            // if and when other splatting extensions introduce new supported values.
+            resource.projectionMode = .perspective
+            resource.sortingMode = .distance
+            resource.scaleActivation = .identity
+            resource.opacityActivation = .identity
+        }
+        let minVals = positionAttribute.accessor.minValues.map(\.floatValue)
+        let maxVals = positionAttribute.accessor.maxValues.map(\.floatValue)
+        let bounds = (minVals.count == 3 && maxVals.count == 3)
+            ? BoundingBox(min: SIMD3<Float>(minVals), max: SIMD3<Float>(maxVals))
+            : BoundingBox()
+        return (resource, bounds)
+    }
+
+    @available(macOS 27.0, iOS 27.0, visionOS 27.0, *)
+    @MainActor func packedSphericalHarmonics(for gltfPrimitive: GLTFPrimitive) throws ->
+        (GaussianSplatResource.BufferDescriptor, GaussianSplatResource.SphericalHarmonicDegree)
+    {
+        guard let dcAttribute = gltfPrimitive.attribute(forName: GLTFGaussianSplattingAttribute.shDegree0Coeff0.rawValue) else {
+            throw NSError(domain: GLTFErrorDomain,
+                          code: GLTFErrorCodeRequiredAttributeMissing,
+                          userInfo: [ NSLocalizedDescriptionKey : "A Gaussian splatting primitive did not contain required attribute KHR_gaussian_splatting:SH_DEGREE_0_COEF_0" ])
+        }
+        let splatCount = dcAttribute.accessor.count
+        var degree = 0
+        var coeffAttrs: [GLTFAttribute] = [dcAttribute]
+        // We already have our (required) DC attribute; now iterate to discover which
+        // SH degrees have full sets of coefficients and add them to the list.
+        for d in 1...3 {
+            let coeffCount = d * 2 + 1
+            let attrs = (0..<coeffCount).compactMap { c in
+                gltfPrimitive.attribute(forName: "KHR_gaussian_splatting:SH_DEGREE_\(d)_COEF_\(c)")
+            }
+            guard attrs.count == coeffCount else { break }
+            coeffAttrs.append(contentsOf: attrs)
+            degree = d
+        }
+        let splatStride = coeffAttrs.count * MemoryLayout<Float>.stride * 3
+        let shDescriptor = LowLevelBuffer.Descriptor(capacity: alignUp(splatCount * splatStride))
+        let shBuffer = try LowLevelBuffer(descriptor: shDescriptor)
+        shBuffer.replaceUnsafeMutableBytes { dst in
+            let coeffViews = coeffAttrs.map { attr in
+                PackedFloat3View(GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(attr.accessor), attr.accessor))
+            }
+            // Interleave all available SH coefficients, packing by component, coefficient index, degree, and splat;
+            // from most rapidly varying to slowest varying, i.e.: RGB_SH_0_0, RGB_SH_1_0, etc.
+            for splatIdx in 0..<splatCount {
+                for (attrIndex, view) in coeffViews.enumerated() {
+                    let coeff = view[splatIdx]
+                    let base = splatIdx * splatStride + attrIndex * MemoryLayout<Float>.stride * 3
+                    dst.storeBytes(of: coeff.x, toByteOffset: base,     as: Float.self)
+                    dst.storeBytes(of: coeff.y, toByteOffset: base + 4, as: Float.self)
+                    dst.storeBytes(of: coeff.z, toByteOffset: base + 8, as: Float.self)
+                }
+            }
+        }
+        return (.init(buffer: shBuffer, format: .float3, stride: splatStride, offset: 0),
+                .init(rawValue: UInt8(degree))!)
+    }
+
+    @available(macOS 26.0, iOS 26.0, tvOS 26.0, *)
+    private func makeSplatBuffer(for accessor: GLTFAccessor, sizeMultiple: Int = 1) throws -> LowLevelBuffer {
+        let floats = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
+        let descriptor = LowLevelBuffer.Descriptor(capacity: alignUp(floats.count), sizeMultiple: sizeMultiple)
+        let buffer = try LowLevelBuffer(descriptor: descriptor)
+        buffer.replaceUnsafeMutableBytes { dst in dst.copyBytes(from: floats) }
+        return buffer
+    }
+
+    @available(macOS 26.0, iOS 26.0, tvOS 26.0, *)
+    private func makeRotationBuffer(for accessor: GLTFAccessor) throws -> LowLevelBuffer {
+        let count = accessor.count
+        let floats = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
+        let descriptor = LowLevelBuffer.Descriptor(capacity: alignUp(floats.count), sizeMultiple: 16)
+        let buffer = try LowLevelBuffer(descriptor: descriptor)
+        buffer.replaceUnsafeMutableBytes { dst in
+            floats.withUnsafeBytes { src in
+                let floatSize = MemoryLayout<Float>.stride
+                for i in 0..<count {
+                    let base = i * floatSize * 4
+                    let x = src.load(fromByteOffset: base,              as: Float.self)
+                    let y = src.load(fromByteOffset: base + floatSize,  as: Float.self)
+                    let z = src.load(fromByteOffset: base + floatSize * 2, as: Float.self)
+                    let w = src.load(fromByteOffset: base + floatSize * 3, as: Float.self)
+                    // Swizzle wxyz -> xyzw
+                    dst.storeBytes(of: w, toByteOffset: base,              as: Float.self)
+                    dst.storeBytes(of: x, toByteOffset: base + floatSize,  as: Float.self)
+                    dst.storeBytes(of: y, toByteOffset: base + floatSize * 2, as: Float.self)
+                    dst.storeBytes(of: z, toByteOffset: base + floatSize * 3, as: Float.self)
+                }
+            }
+        }
+        return buffer
+    }
+    #endif
 
     @MainActor func convert(material gltfMaterial: GLTFMaterial?,
                             context: GLTFRealityKitResourceContext) throws -> any RealityKit.Material
@@ -1066,5 +1277,3 @@ public class GLTFRealityKitLoader {
 }
 
 #endif // compiler >=5.6
-
-#endif // !tvOS

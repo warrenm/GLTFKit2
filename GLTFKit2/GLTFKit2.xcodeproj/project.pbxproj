@@ -3,7 +3,7 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 55;
+	objectVersion = 54;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -26,8 +26,8 @@
 		83821E06280CF37600D4A11A /* GLTFWorkflowHelper.m in Sources */ = {isa = PBXBuildFile; fileRef = 83821E04280CF37600D4A11A /* GLTFWorkflowHelper.m */; };
 		83BEF9D725CF3240005DFE80 /* GLTFModelIO.h in Headers */ = {isa = PBXBuildFile; fileRef = 83BEF9D525CF3240005DFE80 /* GLTFModelIO.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		83BEF9D825CF3240005DFE80 /* GLTFModelIO.m in Sources */ = {isa = PBXBuildFile; fileRef = 83BEF9D625CF3240005DFE80 /* GLTFModelIO.m */; };
-		83C2C0982E959972001F1A9C /* GLTFAnimationHelpers.swift in Headers */ = {isa = PBXBuildFile; fileRef = 83C2C0972E95996C001F1A9C /* GLTFAnimationHelpers.swift */; platformFilters = (ios, maccatalyst, macos, xros, ); };
-		83C2C0992E959A5E001F1A9C /* GLTFAnimationHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83C2C0972E95996C001F1A9C /* GLTFAnimationHelpers.swift */; platformFilters = (ios, maccatalyst, macos, xros, ); };
+		83C2C0982E959972001F1A9C /* GLTFAnimationHelpers.swift in Headers */ = {isa = PBXBuildFile; fileRef = 83C2C0972E95996C001F1A9C /* GLTFAnimationHelpers.swift */; };
+		83C2C0992E959A5E001F1A9C /* GLTFAnimationHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83C2C0972E95996C001F1A9C /* GLTFAnimationHelpers.swift */; };
 		83DA575726DEEAA9007B440E /* GLTFLogging.h in Headers */ = {isa = PBXBuildFile; fileRef = 83DA575526DEEAA9007B440E /* GLTFLogging.h */; };
 		83DB5F512992BA9800B0190E /* GLTFRealityKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83DB5F502992BA9800B0190E /* GLTFRealityKit.swift */; };
 /* End PBXBuildFile section */
@@ -203,7 +203,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 2650;
+				LastUpgradeCheck = 2700;
 				TargetAttributes = {
 					834FF1C325C27938001887C2 = {
 						CreatedOnToolsVersion = 12.4;
@@ -326,6 +326,7 @@
 				VERSIONING_SYSTEM = "apple-generic";
 				VERSION_INFO_PREFIX = "";
 				XROS_DEPLOYMENT_TARGET = 1.0;
+				__DIAGNOSE_INVALID_DEPLOYMENT_TARGET_AS_ERROR = NO;
 			};
 			name = Debug;
 		};
@@ -389,6 +390,7 @@
 				VERSIONING_SYSTEM = "apple-generic";
 				VERSION_INFO_PREFIX = "";
 				XROS_DEPLOYMENT_TARGET = 1.0;
+				__DIAGNOSE_INVALID_DEPLOYMENT_TARGET_AS_ERROR = NO;
 			};
 			name = Release;
 		};
