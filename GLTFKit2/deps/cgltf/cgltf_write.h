@@ -90,6 +90,9 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 #define CGLTF_EXTENSION_FLAG_TEXTURE_WEBP          (1 << 18)
 #define CGLTF_EXTENSION_FLAG_MATERIALS_DIFFUSE_TRANSMISSION (1 << 19)
 #define CGLTF_EXTENSION_FLAG_GAUSSIAN_SPLATTING     (1 << 20)
+#define CGLTF_EXTENSION_FLAG_NODE_HOVERABILITY (1 << 21)
+#define CGLTF_EXTENSION_FLAG_NODE_SELECTABILITY (1 << 22)
+#define CGLTF_EXTENSION_FLAG_NODE_VISIBILITY (1 << 23)
 
 typedef struct {
 	char* buffer;
@@ -1039,9 +1042,36 @@ static void cgltf_write_node(cgltf_write_context* context, const cgltf_node* nod
 		CGLTF_WRITE_IDXPROP("skin", node->skin, context->data->skins);
 	}
 
-	bool has_extension = node->light || (node->has_mesh_gpu_instancing && node->mesh_gpu_instancing.attributes_count > 0);
+	bool has_extension = node->has_node_hoverability ||
+		node->has_node_selectability ||
+		node->has_node_visibility ||
+		node->light || (node->has_mesh_gpu_instancing && node->mesh_gpu_instancing.attributes_count > 0);
 	if(has_extension)
 		cgltf_write_line(context, "\"extensions\": {");
+
+	if (node->has_node_hoverability)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_NODE_HOVERABILITY;
+		cgltf_write_line(context, "\"KHR_node_hoverability\": {");
+		cgltf_write_boolprop_optional(context, "hoverable", (bool)node->hoverable, true);
+		cgltf_write_line(context, "}");
+	}
+
+	if (node->has_node_selectability)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_NODE_SELECTABILITY;
+		cgltf_write_line(context, "\"KHR_node_selectability\": {");
+		cgltf_write_boolprop_optional(context, "selectable", (bool)node->selectable, true);
+		cgltf_write_line(context, "}");
+	}
+
+	if (node->has_node_visibility)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_NODE_VISIBILITY;
+		cgltf_write_line(context, "\"KHR_node_visibility\": {");
+		cgltf_write_boolprop_optional(context, "visible", (bool)node->visible, true);
+		cgltf_write_line(context, "}");
+	}
 
 	if (node->light)
 	{
@@ -1335,6 +1365,15 @@ static void cgltf_write_extensions(cgltf_write_context* context, uint32_t extens
 	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_MATERIALS_ANISOTROPY) {
 		cgltf_write_stritem(context, "KHR_materials_anisotropy");
+	}
+	if (extension_flags & CGLTF_EXTENSION_FLAG_NODE_HOVERABILITY) {
+		cgltf_write_stritem(context, "KHR_node_hoverability");
+	}
+	if (extension_flags & CGLTF_EXTENSION_FLAG_NODE_SELECTABILITY) {
+		cgltf_write_stritem(context, "KHR_node_selectability");
+	}
+	if (extension_flags & CGLTF_EXTENSION_FLAG_NODE_VISIBILITY) {
+		cgltf_write_stritem(context, "KHR_node_visibility");
 	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_MESH_GPU_INSTANCING) {
 		cgltf_write_stritem(context, "EXT_mesh_gpu_instancing");

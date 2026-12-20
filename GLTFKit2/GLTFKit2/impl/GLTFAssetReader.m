@@ -1138,6 +1138,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     for (int i = 0; i < gltf->nodes_count; ++i) {
         cgltf_node *n = gltf->nodes + i;
         GLTFNode *node = [GLTFNode new];
+        node.hoverable = n->hoverable;
+        node.selectable = n->selectable;
+        node.visible = n->visible;
         if (n->camera) {
             size_t cameraIndex = cgltf_camera_index(gltf, n->camera);
             node.camera = self.asset.cameras[cameraIndex];
@@ -1348,6 +1351,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         @"KHR_materials_variants",
         @"KHR_materials_volume",
         @"KHR_mesh_quantization",
+        @"KHR_node_hoverability",
+        @"KHR_node_selectability",
+        @"KHR_node_visibility",
         @"KHR_texture_transform",
         @"KHR_materials_pbrSpecularGlossiness", // deprecated
         nil

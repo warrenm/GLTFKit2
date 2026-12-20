@@ -169,9 +169,9 @@ Below is a checklist of glTF features and their current level of support.
  - [x] KHR_materials_variants
  - [x] KHR_materials_volume
  - [x] KHR_mesh_quantization
- - [ ] KHR_node_hoverability
- - [ ] KHR_node_selectability
- - [ ] KHR_node_visibility
+ - [x] KHR_node_hoverability
+ - [x] KHR_node_selectability
+ - [x] KHR_node_visibility
  - [x] KHR_texture_basisu
  - [x] KHR_texture_transform
  - [ ] KHR_xmp_json_ld

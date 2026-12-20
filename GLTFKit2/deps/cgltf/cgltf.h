@@ -719,6 +719,12 @@ struct cgltf_node {
 	cgltf_float scale[3];
 	cgltf_float matrix[16];
 	cgltf_extras extras;
+	cgltf_bool has_node_hoverability;
+	cgltf_bool hoverable;
+	cgltf_bool has_node_selectability;
+	cgltf_bool selectable;
+	cgltf_bool has_node_visibility;
+	cgltf_bool visible;
 	cgltf_bool has_mesh_gpu_instancing;
 	cgltf_mesh_gpu_instancing mesh_gpu_instancing;
 	cgltf_size extensions_count;
@@ -5806,10 +5812,40 @@ static int cgltf_parse_json_lights(cgltf_options* options, jsmntok_t const* toke
 	return i;
 }
 
+static int cgltf_parse_json_node_flag(jsmntok_t const* tokens, int i, const uint8_t* json_chunk, const char* key, cgltf_bool* value)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int count = tokens[i++].size;
+	for (int j = 0; j < count; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		if (cgltf_json_strcmp(tokens + i, json_chunk, key) == 0)
+		{
+			++i;
+			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+			*value = cgltf_json_to_bool(tokens + i, json_chunk);
+			if (!*value && (tokens[i].end - tokens[i].start != 5 || memcmp(json_chunk + tokens[i].start, "false", 5) != 0))
+			{
+				return CGLTF_ERROR_JSON;
+			}
+			++i;
+		}
+		else
+		{
+			i = cgltf_skip_json(tokens, i + 1);
+			if (i < 0) return i;
+		}
+	}
+	return i;
+}
+
 static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_node* out_node)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
 
+	out_node->hoverable = 1;
+	out_node->selectable = 1;
+	out_node->visible = 1;
 	out_node->rotation[3] = 1.0f;
 	out_node->scale[0] = 1.0f;
 	out_node->scale[1] = 1.0f;
@@ -5954,6 +5990,21 @@ static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens
 							return i;
 						}
 					}
+				}
+				else if (cgltf_json_strcmp(tokens + i, json_chunk, "KHR_node_hoverability") == 0)
+				{
+					out_node->has_node_hoverability = 1;
+					i = cgltf_parse_json_node_flag(tokens, i + 1, json_chunk, "hoverable", &out_node->hoverable);
+				}
+				else if (cgltf_json_strcmp(tokens + i, json_chunk, "KHR_node_selectability") == 0)
+				{
+					out_node->has_node_selectability = 1;
+					i = cgltf_parse_json_node_flag(tokens, i + 1, json_chunk, "selectable", &out_node->selectable);
+				}
+				else if (cgltf_json_strcmp(tokens + i, json_chunk, "KHR_node_visibility") == 0)
+				{
+					out_node->has_node_visibility = 1;
+					i = cgltf_parse_json_node_flag(tokens, i + 1, json_chunk, "visible", &out_node->visible);
 				}
 				else if (cgltf_json_strcmp(tokens + i, json_chunk, "EXT_mesh_gpu_instancing") == 0)
 				{

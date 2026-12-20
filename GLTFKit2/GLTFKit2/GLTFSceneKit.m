@@ -1007,6 +1007,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     for (GLTFNode *node in self.asset.nodes) {
         SCNNode *scnNode = [SCNNode node];
         scnNode.name = node.name;
+        scnNode.hidden = !node.visible;
         scnNode.simdTransform = node.matrix;
         nodesForIdentifiers[node.identifier] = scnNode;
     }
