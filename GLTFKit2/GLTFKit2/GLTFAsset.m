@@ -1092,9 +1092,33 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
         _rotation = simd_quaternion(0.0f, 0.0f, 0.0f, 1.0f);
         _scale = simd_make_float3(1.0f, 1.0f, 1.0f);
         _translation = simd_make_float3(0.0f, 0.0f, 0.0f);
+        _hoverable = YES;
+        _selectable = YES;
+        _visible = YES;
         _childNodes = @[];
     }
     return self;
+}
+
+- (BOOL)isEffectivelyHoverable {
+    for (GLTFNode *node = self; node; node = node.parentNode) {
+        if (!node.hoverable) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)isEffectivelySelectable {
+    for (GLTFNode *node = self; node; node = node.parentNode) {
+        if (!node.selectable) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)isEffectivelyVisible {
+    for (GLTFNode *node = self; node; node = node.parentNode) {
+        if (!node.visible) return NO;
+    }
+    return YES;
 }
 
 - (void)setChildNodes:(NSArray<GLTFNode *> *)childNodes {

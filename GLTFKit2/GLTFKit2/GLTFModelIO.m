@@ -551,6 +551,7 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
         // MDLMesh forces the exporter to emit a transform object instead of a scope.
         MDLObject *mdlNode = [MDLMesh new];
         mdlNode.name = node.name;
+        mdlNode.hidden = !node.visible;
         mdlNode.transform = [[MDLTransform alloc] initWithMatrix:node.matrix];
         if (node.mesh) {
             NSArray<MDLMesh *> *meshes = meshArraysForIdentifiers[node.mesh.identifier];

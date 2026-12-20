@@ -639,6 +639,13 @@ GLTFKIT2_EXPORT
 @property (nonatomic, nullable, strong) GLTFLight *light;
 @property (nonatomic, copy) NSArray<GLTFNode *> *childNodes;
 @property (nonatomic, weak) GLTFNode *parentNode;
+/// Local node flags default to YES. Each effective flag also requires all ancestors to allow it.
+@property (nonatomic, assign, getter=isHoverable) BOOL hoverable;
+@property (nonatomic, readonly, getter=isEffectivelyHoverable) BOOL effectivelyHoverable;
+@property (nonatomic, assign, getter=isSelectable) BOOL selectable;
+@property (nonatomic, readonly, getter=isEffectivelySelectable) BOOL effectivelySelectable;
+@property (nonatomic, assign, getter=isVisible) BOOL visible;
+@property (nonatomic, readonly, getter=isEffectivelyVisible) BOOL effectivelyVisible;
 /// A hint flag that indicates whether this node belongs to a skinning hierarchy.
 @property (nonatomic, assign) BOOL isJoint;
 @property (nonatomic, nullable, strong) GLTFSkin *skin;
