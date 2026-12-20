@@ -596,9 +596,17 @@ public class GLTFRealityKitLoader {
     private let nameGenerator = UniqueNameGenerator()
 
     private var nodePaths = [UUID : BindTarget.EntityPath]()
-    private var pathsForSkeletonIDs: [/*MeshResource.Skeleton.ID*/String : BindTarget.EntityPath] = [:]
-    private var skeletonIDsByJointName: [String: [/*MeshResource.Skeleton.ID*/String]] = [:]
-    private var skeletonTransformsByJointName : [String: Transform] = [:]
+    private struct SkinBinding {
+        let path: BindTarget.EntityPath
+        let joints: [GLTFNode]
+        let rootTransforms: [UUID: simd_float4x4]
+    }
+    private var skinBindings = [SkinBinding]()
+
+    private func sceneMatrix(_ node: GLTFNode?) -> simd_float4x4 {
+        guard let node else { return matrix_identity_float4x4 }
+        return sceneMatrix(node.parent) * node.matrix
+    }
 
     public static func load(from url: URL) async throws -> RealityKit.Entity {
         let asset = try GLTFAsset(url: url)
@@ -664,21 +672,10 @@ public class GLTFRealityKitLoader {
         #if compiler(>=6.0)
         if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *) {
             if let skin = gltfNode.skin {
-                if let meshSkeleton = convert(skin: skin, context: context) {
+                var roots = [UUID: simd_float4x4]()
+                if let meshSkeleton = convert(skin: skin, meshMatrix: sceneMatrix(gltfNode), rootTransforms: &roots) {
                     skeleton = meshSkeleton
-                    // Cache some associations between joints, entities, and skeletons so we can look them up later.
-                    pathsForSkeletonIDs[meshSkeleton.id] = path
-                    for joint in meshSkeleton.joints {
-                        if joint.parentIndex == nil, let referenceNode = skin.skeleton {
-                            // TODO: Calculate the total transformation between the joint and the skeleton node?
-                            skeletonTransformsByJointName[joint.name] = Transform(matrix: referenceNode.matrix)
-                        }
-                        if let existingJointCache = skeletonIDsByJointName[joint.name] {
-                            skeletonIDsByJointName[joint.name] = existingJointCache + [meshSkeleton.id]
-                        } else {
-                            skeletonIDsByJointName[joint.name] = [meshSkeleton.id]
-                        }
-                    }
+                    skinBindings.append(SkinBinding(path: path, joints: skin.joints, rootTransforms: roots))
                 }
             }
         }
@@ -762,7 +759,8 @@ public class GLTFRealityKitLoader {
 
     #if compiler(>=6.0) || os(visionOS)
     @available(macOS 15.0, iOS 18.0, visionOS 2.0, *)
-    func convert(skin gltfSkin: GLTFSkin, context: GLTFRealityKitResourceContext) -> MeshResource.Skeleton? {
+    func convert(skin gltfSkin: GLTFSkin, meshMatrix: simd_float4x4,
+                 rootTransforms: inout [UUID: simd_float4x4]) -> MeshResource.Skeleton? {
         let skeletonName = gltfSkin.name ?? nameGenerator.nextUniqueName(prefix: "Skin")
         let jointNames = gltfSkin.joints.compactMap { return $0.name }
 
@@ -774,6 +772,17 @@ public class GLTFRealityKitLoader {
             }
         }
 
+        // Unanimated joints use the glTF node transforms. Inverse bind matrices
+        // can include mesh offsets and cannot reliably reconstruct this pose.
+        let toMesh = meshMatrix.determinant == 0 ? matrix_identity_float4x4 : meshMatrix.inverse
+        let restPose = zip(gltfSkin.joints, jointParents).map { node, parentIndex -> Transform in
+            guard parentIndex == nil else { return Transform(matrix: node.matrix) }
+            // Root joints use the same mesh space at rest and during playback.
+            let root = toMesh * sceneMatrix(node.parent)
+            rootTransforms[node.identifier] = root
+            return Transform(matrix: root * node.matrix)
+        }
+
         let ibmMatrices = {
             if let ibmAccessor = gltfSkin.inverseBindMatrices, let matrices = packedFloat4x4(for: ibmAccessor) {
                 return matrices
@@ -783,7 +792,8 @@ public class GLTFRealityKitLoader {
         }()
 
         return MeshResource.Skeleton(id: skeletonName, jointNames: jointNames,
-                                     inverseBindPoseMatrices: ibmMatrices, parentIndices: jointParents)
+                                     inverseBindPoseMatrices: ibmMatrices, restPoseTransforms: restPose,
+                                     parentIndices: jointParents)
     }
     #endif
 
@@ -906,7 +916,11 @@ public class GLTFRealityKitLoader {
                 let weightsPerVertex = 4
                 func jointInfluences(forJoints joints: [SIMD4<UInt16>], weights: [SIMD4<Float>]) -> [MeshJointInfluence] {
                     return zip(joints, weights).reduce(into: [MeshJointInfluence]()) { partialResult, jointsAndWeights in
-                        let joints = jointsAndWeights.0; let weights = jointsAndWeights.1
+                        let (joints, rawWeights) = jointsAndWeights
+                        // Some assets export overlapping full-strength influences.
+                        // Keep the skinning blend affine by normalizing per vertex.
+                        let total = rawWeights.sum()
+                        let weights = total > 0 ? rawWeights / total : rawWeights
                         partialResult.append(MeshJointInfluence(jointIndex: Int(joints[0]), weight: weights[0]))
                         partialResult.append(MeshJointInfluence(jointIndex: Int(joints[1]), weight: weights[1]))
                         partialResult.append(MeshJointInfluence(jointIndex: Int(joints[2]), weight: weights[2]))
@@ -1264,8 +1278,7 @@ public class GLTFRealityKitLoader {
         let name = animation.name ?? nameGenerator.nextUniqueName(prefix: "Animation")
 
         struct AnimatedJointData {
-            var jointNames = [String]()
-            var jointTransformSamplers = [GLTFTransformSampler]()
+            var samplers = [UUID: GLTFTransformSampler]()
             var minTime: Float = 0
             var maxTime: Float = 0
             var sampleInterval: Float = 1 / 30.0
@@ -1292,8 +1305,7 @@ public class GLTFRealityKitLoader {
                                                         scaleChannel: scaleChannel,
                                                         maximumSampleInterval: 1 / 30.0) // TODO: Make sample interval an option
             if targetNode.isJoint {
-                jointAnimation.jointNames.append(targetNode.name!)
-                jointAnimation.jointTransformSamplers.append(transformSampler)
+                jointAnimation.samplers[identifier] = transformSampler
                 jointAnimation.minTime = min(jointAnimation.minTime, transformSampler.startTime)
                 jointAnimation.maxTime = max(jointAnimation.maxTime, transformSampler.endTime)
                 jointAnimation.sampleInterval = min(jointAnimation.sampleInterval, transformSampler.recommendedSampleInterval)
@@ -1314,33 +1326,30 @@ public class GLTFRealityKitLoader {
                 animations.append(sampledAnimation)
             }
         }
-        if !jointAnimation.jointNames.isEmpty {
-            var jointTransforms = [JointTransforms]()
-            for t in stride(from: jointAnimation.minTime, through: jointAnimation.maxTime, by: jointAnimation.sampleInterval) {
-                let sampledTransforms = zip(jointAnimation.jointNames, jointAnimation.jointTransformSamplers).map { jointName, transformSampler -> Transform in
-                    var jointTransform = transformSampler.transform(at: t)
-                    if let ancestorTransform = skeletonTransformsByJointName[jointName] {
-                        jointTransform = Transform(matrix: ancestorTransform.matrix * jointTransform.matrix)
-                    }
-                    return jointTransform
-                }
-                jointTransforms.append(JointTransforms(sampledTransforms))
+        if !jointAnimation.samplers.isEmpty {
+            let times = stride(from: jointAnimation.minTime, through: jointAnimation.maxTime,
+                               by: jointAnimation.sampleInterval)
+            let samples = jointAnimation.samplers.mapValues { sampler in
+                times.map { sampler.transform(at: $0) }
             }
             let delay = TimeInterval(jointAnimation.minTime)
-
-            var animatedSkeletonIDs = Set</*MeshResource.Skeleton.ID*/String>()
-            for jointName in jointAnimation.jointNames {
-                if let skeletonIDs = skeletonIDsByJointName[jointName] {
-                    animatedSkeletonIDs.formUnion(skeletonIDs)
+            for binding in skinBindings {
+                let tracks = binding.joints.compactMap { joint -> (String, [Transform])? in
+                    guard let name = joint.name, let frames = samples[joint.identifier] else { return nil }
+                    if let root = binding.rootTransforms[joint.identifier] {
+                        return (name, frames.map { Transform(matrix: root * $0.matrix) })
+                    }
+                    return (name, frames)
                 }
-            }
-            let animatedBindPaths = animatedSkeletonIDs.compactMap { pathsForSkeletonIDs[$0] }
-            for bindPath in animatedBindPaths {
-                let skeletalAnimation = SampledAnimation(jointNames: jointAnimation.jointNames,
+                guard let first = tracks.first else { continue }
+                let jointTransforms = first.1.indices.map { index in
+                    JointTransforms(tracks.map { $0.1[index] })
+                }
+                let skeletalAnimation = SampledAnimation(jointNames: tracks.map { $0.0 },
                                                          frames: jointTransforms,
                                                          tweenMode: .linear, // TODO: Support .hold?
                                                          frameInterval: jointAnimation.sampleInterval,
-                                                         bindTarget: bindPath.jointTransforms,
+                                                         bindTarget: binding.path.jointTransforms,
                                                          delay: delay)
                 animations.append(skeletalAnimation)
             }
