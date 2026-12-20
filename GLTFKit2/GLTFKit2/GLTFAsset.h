@@ -58,6 +58,7 @@ extern GLTFAnimationPath const GLTFAnimationPathTranslation;
 extern GLTFAnimationPath const GLTFAnimationPathRotation;
 extern GLTFAnimationPath const GLTFAnimationPathScale;
 extern GLTFAnimationPath const GLTFAnimationPathWeights;
+extern GLTFAnimationPath const GLTFAnimationPathPointer;
 
 typedef NSString *GLTFGaussianSplattingKernel NS_TYPED_EXTENSIBLE_ENUM;
 extern GLTFGaussianSplattingKernel const GLTFGaussianSplattingKernelEllipse;
@@ -246,6 +247,9 @@ GLTFKIT2_EXPORT
 @interface GLTFAnimationTarget : GLTFObject
 
 @property (nonatomic, copy) NSString *path;
+/// JSON Pointer relative to the glTF document root for KHR_animation_pointer.
+/// When path is GLTFAnimationPathPointer, node is nil even for pointers into /nodes.
+@property (nonatomic, nullable, copy) NSString *pointer;
 @property (nonatomic, nullable, strong) GLTFNode *node;
 
 - (instancetype)initWithPath:(NSString *)path NS_DESIGNATED_INITIALIZER;

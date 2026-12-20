@@ -149,7 +149,7 @@ Below is a checklist of glTF features and their current level of support.
  - [x] EXT_mesh_gpu_instancing
  - [x] EXT_meshopt_compression
  - [x] EXT_texture_webp
- - [ ] KHR_animation_pointer
+ - [x] KHR_animation_pointer (import only)
  - [x] KHR_draco_mesh_compression (via plug-in)
  - [x] KHR_gaussian_splatting
  - [ ] KHR_interactivity

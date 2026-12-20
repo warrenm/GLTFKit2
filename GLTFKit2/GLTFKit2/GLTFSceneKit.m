@@ -1184,6 +1184,9 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
             reportNonZeroMinTimeAnimations = NO;
         }
         for (GLTFAnimationChannel *channel in animation.channels) {
+            if (!channel.target.node) {
+                continue;
+            }
             float channelMinKeyTime = 0.0f, channelMaxKeyTime = 0.0f;
             GLTFAccessorGetMinMaxScalarValues(channel.sampler.input, &channelMinKeyTime, &channelMaxKeyTime);
             NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray array];
@@ -1226,6 +1229,9 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
             } else {
                 GLTFLogError(@"[GLTFKit2] Unknown animation channel path: %@.", path);
             }
+        }
+        if (caChannels.count == 0) {
+            continue;
         }
         CAAnimationGroup *channelGroup = [CAAnimationGroup animation];
         channelGroup.animations = caChannels;

@@ -84,6 +84,8 @@ static NSString *GLTFTargetPathForPath(cgltf_animation_path_type path) {
             return GLTFAnimationPathScale;
         case cgltf_animation_path_type_translation:
             return GLTFAnimationPathTranslation;
+        case cgltf_animation_path_type_pointer:
+            return GLTFAnimationPathPointer;
         case cgltf_animation_path_type_weights:
             return GLTFAnimationPathWeights;
         default:
@@ -1294,6 +1296,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
             cgltf_animation_channel *c = a->channels + j;
             NSString *targetPath = GLTFTargetPathForPath(c->target_path);
             GLTFAnimationTarget *target = [[GLTFAnimationTarget alloc] initWithPath:targetPath];
+            if (c->target_pointer) {
+                target.pointer = GLTFUnescapeJSONString(c->target_pointer);
+            }
             if (c->target_node) {
                 size_t targetIndex = cgltf_node_index(gltf, c->target_node);
                 GLTFNode *targetNode = self.asset.nodes[targetIndex];
@@ -1343,6 +1348,7 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         GLTFExtensionEXTMeshoptCompression,
         @"EXT_mesh_gpu_instancing",
         @"EXT_texture_webp",
+        @"KHR_animation_pointer",
         @"KHR_gaussian_splatting",
         @"KHR_lights_punctual",
         @"KHR_materials_anisotropy",
