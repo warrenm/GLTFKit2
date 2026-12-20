@@ -14,7 +14,7 @@ let package = Package(
     ],
     targets: [
         .binaryTarget(name: "GLTFKit2",
-                      url: "https://github.com/warrenm/GLTFKit2/releases/download/0.5.16/GLTFKit2.xcframework.zip",
-                      checksum:"96c4a11732f84ba6a5d5da1da70508dd0102af7918d76aeb6154fef6cfc05667")
+                      url: "https://github.com/warrenm/GLTFKit2/releases/download/0.5.17/GLTFKit2.xcframework.zip",
+                      checksum:"75488bf3782defe708efde258c644c0753d321d4fa6398a9c1f67a913b13a560")
     ]
 )
