@@ -468,6 +468,12 @@ typedef struct cgltf_clearcoat
 	cgltf_float clearcoat_roughness_factor;
 } cgltf_clearcoat;
 
+typedef struct cgltf_retroreflection
+{
+	cgltf_texture_view retroreflection_texture;
+	cgltf_float retroreflection_factor;
+} cgltf_retroreflection;
+
 typedef struct cgltf_transmission
 {
 	cgltf_texture_view transmission_texture;
@@ -544,6 +550,7 @@ typedef struct cgltf_material
 	cgltf_bool has_pbr_metallic_roughness;
 	cgltf_bool has_pbr_specular_glossiness;
 	cgltf_bool has_clearcoat;
+	cgltf_bool has_retroreflection;
 	cgltf_bool has_transmission;
 	cgltf_bool has_volume;
 	cgltf_bool has_ior;
@@ -560,6 +567,7 @@ typedef struct cgltf_material
 	cgltf_ior ior;
 	cgltf_specular specular;
 	cgltf_sheen sheen;
+	cgltf_retroreflection retroreflection;
 	cgltf_transmission transmission;
 	cgltf_volume volume;
 	cgltf_emissive_strength emissive_strength;
@@ -4231,6 +4239,40 @@ static int cgltf_parse_json_specular(cgltf_options* options, jsmntok_t const* to
 	return i;
 }
 
+static int cgltf_parse_json_retroreflection(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_retroreflection* out_retroreflection)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int size = tokens[i].size;
+	++i;
+
+	for (int j = 0; j < size; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+
+		if (cgltf_json_strcmp(tokens+i, json_chunk, "retroreflectionFactor") == 0)
+		{
+			++i;
+			out_retroreflection->retroreflection_factor = cgltf_json_to_float(tokens + i, json_chunk);
+			++i;
+		}
+		else if (cgltf_json_strcmp(tokens+i, json_chunk, "retroreflectionTexture") == 0)
+		{
+			i = cgltf_parse_json_texture_view(options, tokens, i + 1, json_chunk, &out_retroreflection->retroreflection_texture);
+		}
+		else
+		{
+			i = cgltf_skip_json(tokens, i+1);
+		}
+
+		if (i < 0)
+		{
+			return i;
+		}
+	}
+
+	return i;
+}
+
 static int cgltf_parse_json_transmission(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_transmission* out_transmission)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
@@ -4953,6 +4995,11 @@ static int cgltf_parse_json_material(cgltf_options* options, jsmntok_t const* to
 				{
 					out_material->has_specular = 1;
 					i = cgltf_parse_json_specular(options, tokens, i + 1, json_chunk, &out_material->specular);
+				}
+				else if (cgltf_json_strcmp(tokens+i, json_chunk, "KHR_materials_retroreflection") == 0)
+				{
+					out_material->has_retroreflection = 1;
+					i = cgltf_parse_json_retroreflection(options, tokens, i + 1, json_chunk, &out_material->retroreflection);
 				}
 				else if (cgltf_json_strcmp(tokens+i, json_chunk, "KHR_materials_transmission") == 0)
 				{
@@ -6892,6 +6939,7 @@ static int cgltf_fixup_pointers(cgltf_data* data)
 		CGLTF_PTRFIXUP(data->materials[i].specular.specular_texture.texture, data->textures, data->textures_count);
 		CGLTF_PTRFIXUP(data->materials[i].specular.specular_color_texture.texture, data->textures, data->textures_count);
 
+		CGLTF_PTRFIXUP(data->materials[i].retroreflection.retroreflection_texture.texture, data->textures, data->textures_count);
 		CGLTF_PTRFIXUP(data->materials[i].transmission.transmission_texture.texture, data->textures, data->textures_count);
 
 		CGLTF_PTRFIXUP(data->materials[i].volume.thickness_texture.texture, data->textures, data->textures_count);

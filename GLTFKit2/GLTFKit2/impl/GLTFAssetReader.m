@@ -885,6 +885,14 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
             }
             material.clearcoat = clearcoat;
         }
+        if (m->has_retroreflection) {
+            GLTFRetroreflectionParams *retroreflection = [GLTFRetroreflectionParams new];
+            retroreflection.retroreflectionFactor = m->retroreflection.retroreflection_factor;
+            if (m->retroreflection.retroreflection_texture.texture) {
+                retroreflection.retroreflectionTexture = [self textureParamsFromTextureView:&m->retroreflection.retroreflection_texture];
+            }
+            material.retroreflection = retroreflection;
+        }
         if (m->has_sheen) {
             GLTFSheenParams *sheen = [GLTFSheenParams new];
             const cgltf_float *sheenColorFactor = m->sheen.sheen_color_factor;
@@ -1344,6 +1352,7 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         @"KHR_materials_emissive_strength",
         @"KHR_materials_ior",
         @"KHR_materials_iridescence",
+        @"KHR_materials_retroreflection",
         @"KHR_materials_sheen",
         @"KHR_materials_specular",
         @"KHR_materials_transmission",

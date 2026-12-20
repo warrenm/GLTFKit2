@@ -161,7 +161,7 @@ Below is a checklist of glTF features and their current level of support.
  - [x] KHR_materials_emissive_strength
  - [x] KHR_materials_ior
  - [x] KHR_materials_iridescence
- - [ ] KHR_materials_retroreflection
+ - [x] KHR_materials_retroreflection
  - [x] KHR_materials_sheen
  - [x] KHR_materials_specular
  - [x] KHR_materials_transmission
