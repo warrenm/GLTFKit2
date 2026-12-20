@@ -362,7 +362,7 @@ fileprivate struct PackedFloat3View {
 class GLTFRealityKitResourceContext {
     static let textureCoordinateSemantics: [MeshBuffers.Semantic<SIMD2<Float>>] = {
         #if compiler(>=6.4)
-        if #available(macOS 27.0, iOS 27.0, macCatalyst 27.0, tvOS 27.0, visionOS 27.0, *) {
+        if #available(macOS 27.0, iOS 27.0, tvOS 27.0, visionOS 27.0, *) {
             return [MeshBuffers.textureCoordinates, MeshBuffers.textureCoordinates1,
                     MeshBuffers.textureCoordinates2, MeshBuffers.textureCoordinates3,
                     MeshBuffers.textureCoordinates4, MeshBuffers.textureCoordinates5,
