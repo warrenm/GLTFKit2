@@ -22,7 +22,7 @@ fileprivate enum GLTFGaussianSplattingAttribute: String {
 // minimum supported SDKs (macOS 12 Monterey, iOS 15, etc.), but we lack the
 // tools necessary to do so, so we fall back on compiler version.
 // https://forums.swift.org/t/do-we-need-something-like-if-available/40349/34
-#if compiler(>=5.6) || (compiler(>6.3) && os(tvOS))
+#if compiler(>=5.6) || (compiler(>=6.3) && os(tvOS))
 
 fileprivate func alignUp(_ value: Int, _ alignment: Int = 16) -> Int {
     return (value + alignment - 1) & ~(alignment - 1)
@@ -503,7 +503,7 @@ class GLTFRealityKitResourceContext {
         // TODO: Consolidate into this newer initializer when we drop support for <visionOS 2.0, <macOS 15.0, and <iOS 18.0
         resource = try? TextureResource(image: sourceImage, options: options)
         #endif
-        guard let resource else { return nil }
+        guard let resource = resource else { return nil }
         if textureResourcesForImageIdentifiers[gltfImage.identifier] != nil {
             textureResourcesForImageIdentifiers[gltfImage.identifier]!.append((resource, channels))
         } else {
@@ -614,7 +614,7 @@ public class GLTFRealityKitLoader {
     private var skinBindings = [SkinBinding]()
 
     private func sceneMatrix(_ node: GLTFNode?) -> simd_float4x4 {
-        guard let node else { return matrix_identity_float4x4 }
+        guard let node = node else { return matrix_identity_float4x4 }
         return sceneMatrix(node.parent) * node.matrix
     }
 
