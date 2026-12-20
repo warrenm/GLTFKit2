@@ -328,19 +328,6 @@ static NSData *GLTFPackedUInt16DataFromPackedUInt8(UInt8 *bytes, size_t count) {
     return [NSData dataWithBytesNoCopy:shorts length:bufferSize freeWhenDone:YES];
 }
 
-static NSArray<NSNumber *> *GLTFKeyTimeArrayForAccessor(GLTFAccessor *accessor, float minKeyTime, float maxKeyTime) {
-    NSData *sourceData = GLTFPackedDataForAccessor(accessor);
-    sourceData = GLTFTransformPackedDataToFloat(sourceData, accessor);
-    NSMutableArray *values = [NSMutableArray arrayWithCapacity:accessor.count];
-    float scale = (maxKeyTime > 0) ? (1.0f / maxKeyTime) : 1.0f;
-    for (int i = 0; i < accessor.count; ++i) {
-        const float *x = sourceData.bytes + (i * sizeof(float));
-        NSNumber *value = @((x[0] - minKeyTime) * scale);
-        [values addObject:value];
-    }
-    return values;
-}
-
 static BOOL GLTFSCNNativelySupportsAccessor(GLTFAccessor *accessor, NSString *semanticName) {
     if ([semanticName isEqualToString:GLTFAttributeSemanticPosition]) {
         return (accessor.componentType == GLTFComponentTypeFloat) && (accessor.dimension == GLTFValueDimensionVector3);
@@ -445,47 +432,78 @@ static SCNGeometrySource *GLTFSCNGeometrySourceForAccessor(GLTFAccessor *accesso
                                           dataStride:elementSize];
 }
 
-static NSArray<NSValue *> *GLTFSCNVector3ArrayForAccessor(GLTFAccessor *accessor) {
-    NSData *sourceData = GLTFPackedDataForAccessor(accessor);
-    sourceData = GLTFTransformPackedDataToFloat(sourceData, accessor);
-    NSMutableArray *values = [NSMutableArray arrayWithCapacity:accessor.count];
-    const size_t elementSize = sizeof(float) * 3;
-    for (int i = 0; i < accessor.count; ++i) {
-        const float *xyz = sourceData.bytes + (i * elementSize);
-        NSValue *value = [NSValue valueWithSCNVector3:SCNVector3Make(xyz[0], xyz[1], xyz[2])];
-        [values addObject:value];
+// A transform has one vector track. Morph weights have one scalar track per target.
+static NSArray<NSArray *> *GLTFSCNSampleChannel(GLTFAnimationChannel *channel, NSMutableArray<NSNumber *> *keyTimes) {
+    GLTFAnimationSampler *sampler = channel.sampler;
+    BOOL weights = [channel.target.path isEqualToString:GLTFAnimationPathWeights];
+    BOOL rotation = [channel.target.path isEqualToString:GLTFAnimationPathRotation];
+    BOOL cubic = sampler.interpolationMode == GLTFInterpolationModeCubic;
+    NSUInteger trackCount = weights ? channel.target.node.mesh.primitives.firstObject.targets.count : 1;
+    NSUInteger width = weights ? trackCount : (rotation ? 4 : 3);
+    NSUInteger keyCount = sampler.input.count;
+    NSUInteger stride = width * (cubic ? 3 : 1);
+    if (trackCount == 0 || keyCount == 0) {
+        return nil;
     }
-    return values;
-}
 
-static NSArray<NSValue *> *GLTFSCNVector4ArrayForAccessor(GLTFAccessor *accessor) {
-    NSData *sourceData = GLTFPackedDataForAccessor(accessor);
-    sourceData = GLTFTransformPackedDataToFloat(sourceData, accessor);
-    NSMutableArray *values = [NSMutableArray arrayWithCapacity:accessor.count];
-    const size_t elementSize = sizeof(float) * 4;
-    for (int i = 0; i < accessor.count; ++i) {
-        const float *xyzw = sourceData.bytes + (i * elementSize);
-        NSValue *value = [NSValue valueWithSCNVector4:SCNVector4Make(xyzw[0], xyzw[1], xyzw[2], xyzw[3])];
-        [values addObject:value];
+    NSData *input = GLTFPackedDataForAccessor(sampler.input);
+    NSData *output = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(sampler.output), sampler.output);
+    if (input.length != keyCount * sizeof(float) || output.length != keyCount * stride * sizeof(float)) {
+        GLTFLogWarning(@"[GLTFKit2] Ignoring animation channel with inconsistent sample counts.");
+        return nil;
     }
-    return values;
-}
+    const float *times = input.bytes;
+    const float *values = output.bytes;
+    float duration = times[keyCount - 1] - times[0];
+    NSMutableArray<NSMutableArray *> *tracks = [NSMutableArray arrayWithCapacity:trackCount];
+    for (NSUInteger i = 0; i < trackCount; ++i) {
+        [tracks addObject:[NSMutableArray arrayWithCapacity:keyCount]];
+    }
 
-static NSArray<NSArray<NSNumber *> *> *GLTFWeightsArraysForAccessor(GLTFAccessor *accessor, NSUInteger targetCount) {
-    NSData *sourceData = GLTFPackedDataForAccessor(accessor);
-    sourceData = GLTFTransformPackedDataToFloat(sourceData, accessor);
-    size_t keyframeCount = accessor.count / targetCount;
-    NSMutableArray<NSMutableArray *> *weights = [NSMutableArray arrayWithCapacity:keyframeCount];
-    for (int t = 0; t < targetCount; ++t) {
-        [weights addObject:[NSMutableArray arrayWithCapacity:targetCount]];
-    }
-    const float *values = (float *)sourceData.bytes;
-    for (int k = 0; k < keyframeCount; ++k) {
-        for (int t = 0; t < targetCount; ++t) {
-            [weights[t] addObject:@(values[k * targetCount + t])];
+    // Core Animation can't accept explicit tangents. Subdivide each cubic segment
+    // independently to retain the original keys, including closely spaced ones.
+    for (NSUInteger k = 0; k < keyCount; ++k) {
+        float dt = k + 1 < keyCount ? times[k + 1] - times[k] : 0;
+        if (!isfinite(dt) || dt < 0 || dt * 30.0 >= (double)NSUIntegerMax) {
+            return nil;
+        }
+        NSUInteger steps = cubic && dt > 0 ? MAX(2, ceil(dt * 30.0)) : 1;
+        const float *value = values + k * stride + (cubic ? width : 0);
+        for (NSUInteger step = 0; step < steps; ++step) {
+            float t = (float)step / steps;
+            float time = (times[k] - times[0]) + t * dt;
+            [keyTimes addObject:@(duration > 0 ? time / duration : 0)];
+            simd_float4 c = GLTFCubicSplineCoefficients(t, dt);
+            simd_float4 vector = 0;
+            for (NSUInteger i = 0; i < width; ++i) {
+                float x = value[i];
+                if (step > 0) {
+                    x = c.x * x + c.y * value[width + i] +
+                        c.z * value[2 * width + i] + c.w * value[3 * width + i];
+                }
+                if (weights) {
+                    [tracks[i] addObject:@(x)];
+                } else {
+                    vector[i] = x;
+                }
+            }
+            if (rotation) {
+                if (cubic) {
+                    vector = simd_normalize(vector);
+                }
+                SCNVector4 q = SCNVector4Make(vector.x, vector.y, vector.z, vector.w);
+                [tracks[0] addObject:[NSValue valueWithSCNVector4:q]];
+            } else if (!weights) {
+                SCNVector3 v = SCNVector3Make(vector.x, vector.y, vector.z);
+                [tracks[0] addObject:[NSValue valueWithSCNVector3:v]];
+            }
         }
     }
-    return weights;
+    if (sampler.interpolationMode == GLTFInterpolationModeStep) {
+        // Discrete key times describe interval boundaries, including the final end time.
+        [keyTimes addObject:@1.0];
+    }
+    return tracks;
 }
 
 static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accessor) {
@@ -1167,90 +1185,45 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
         for (GLTFAnimationChannel *channel in animation.channels) {
             float channelMinKeyTime = 0.0f, channelMaxKeyTime = 0.0f;
             GLTFAccessorGetMinMaxScalarValues(channel.sampler.input, &channelMinKeyTime, &channelMaxKeyTime);
-            NSArray<NSNumber *> *baseKeyTimes = GLTFKeyTimeArrayForAccessor(channel.sampler.input, channelMinKeyTime, channelMaxKeyTime);
+            NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray array];
+            NSArray<NSArray *> *tracks = GLTFSCNSampleChannel(channel, keyTimes);
+            if (tracks.count == 0) {
+                continue;
+            }
+            void (^addTrack)(NSString *, NSArray *) = ^(NSString *keyPath, NSArray *values) {
+                CAKeyframeAnimation *track = [CAKeyframeAnimation animationWithKeyPath:keyPath];
+                track.values = values;
+                track.keyTimes = keyTimes;
+                track.calculationMode = channel.sampler.interpolationMode == GLTFInterpolationModeStep ?
+                                        kCAAnimationDiscrete : kCAAnimationLinear;
+                track.beginTime = channelMinKeyTime - minChannelTime;
+                track.duration = channelMaxKeyTime - channelMinKeyTime;
+                track.fillMode = kCAFillModeBoth;
+                [caChannels addObject:track];
+            };
 
-            if ([channel.target.path isEqualToString:GLTFAnimationPathWeights]) {
-                NSUInteger targetCount = channel.target.node.mesh.primitives.firstObject.targets.count;
-                assert(targetCount > 0);
-                NSArray<NSArray<NSNumber *> *> *weightArrays = GLTFWeightsArraysForAccessor(channel.sampler.output, targetCount);
-
-                SCNNode *targetRoot = nodesForIdentifiers[channel.target.node.identifier];
-                NSMutableArray<SCNNode *> *geometryNodes = [NSMutableArray array];
-                if (targetRoot.geometry != nil) {
-                    [geometryNodes addObject:targetRoot];
-                } else {
-                    for (SCNNode *child in targetRoot.childNodes) {
-                        if (child.geometry != nil) {
-                            [geometryNodes addObject:child];
-                        }
+            SCNNode *node = nodesForIdentifiers[channel.target.node.identifier];
+            NSString *path = channel.target.path;
+            if ([path isEqualToString:GLTFAnimationPathWeights]) {
+                NSArray<SCNNode *> *geometryNodes = node.geometry ? @[node] : node.childNodes;
+                for (SCNNode *geometryNode in geometryNodes) {
+                    if (!geometryNode.morpher) {
+                        continue;
+                    }
+                    for (NSUInteger t = 0; t < tracks.count; ++t) {
+                        NSString *keyPath = [NSString stringWithFormat:@"/%@.morpher.weights[%lu]",
+                                             geometryNode.name, (unsigned long)t];
+                        addTrack(keyPath, tracks[t]);
                     }
                 }
-
-                NSMutableArray *weightAnimations = [NSMutableArray array];
-                for (int t = 0; t < targetCount; ++t) {
-                    for (int n = 0; n < geometryNodes.count; ++n) {
-                        NSString *propertyKeyPath = [NSString stringWithFormat:@"morpher.weights[%d]", t];
-                        NSString *targetRootPath = [NSString stringWithFormat:@"/%@", geometryNodes[n].name];
-                        NSString *keyPath = [@[targetRootPath, propertyKeyPath] componentsJoinedByString:@"."];
-                        CAKeyframeAnimation *weightAnimation = [CAKeyframeAnimation animationWithKeyPath:keyPath];
-                        weightAnimation.keyTimes = baseKeyTimes;
-                        weightAnimation.values = weightArrays[t];
-                        // TODO: Support non-linear calculation modes?
-                        weightAnimation.calculationMode = kCAAnimationLinear;
-                        weightAnimation.beginTime = channelMinKeyTime - minChannelTime;
-                        weightAnimation.duration = channelMaxKeyTime - channelMinKeyTime;
-                        weightAnimation.repeatDuration = FLT_MAX;
-                        [weightAnimations addObject:weightAnimation];
-                    }
-                }
-                CAAnimationGroup *caAnimation = [CAAnimationGroup animation];
-                caAnimation.animations = weightAnimations;
-                caAnimation.duration = channelMaxKeyTime;
-                [caChannels addObject:caAnimation];
+            } else if ([path isEqualToString:GLTFAnimationPathTranslation]) {
+                addTrack([NSString stringWithFormat:@"/%@.position", node.name], tracks.firstObject);
+            } else if ([path isEqualToString:GLTFAnimationPathRotation]) {
+                addTrack([NSString stringWithFormat:@"/%@.orientation", node.name], tracks.firstObject);
+            } else if ([path isEqualToString:GLTFAnimationPathScale]) {
+                addTrack([NSString stringWithFormat:@"/%@.scale", node.name], tracks.firstObject);
             } else {
-                CAKeyframeAnimation *caAnimation = nil;
-                if ([channel.target.path isEqualToString:GLTFAnimationPathTranslation]) {
-                    NSString *keyPath = [NSString stringWithFormat:@"/%@.position", channel.target.node.name];
-                    caAnimation = [CAKeyframeAnimation animationWithKeyPath:keyPath];
-                    caAnimation.values = GLTFSCNVector3ArrayForAccessor(channel.sampler.output);
-                } else if ([channel.target.path isEqualToString:GLTFAnimationPathRotation]) {
-                    NSString *keyPath = [NSString stringWithFormat:@"/%@.orientation", channel.target.node.name];
-                    caAnimation = [CAKeyframeAnimation animationWithKeyPath:keyPath];
-                    caAnimation.values = GLTFSCNVector4ArrayForAccessor(channel.sampler.output);
-                } else if ([channel.target.path isEqualToString:GLTFAnimationPathScale]) {
-                    NSString *keyPath = [NSString stringWithFormat:@"/%@.scale", channel.target.node.name];
-                    caAnimation = [CAKeyframeAnimation animationWithKeyPath:keyPath];
-                    caAnimation.values = GLTFSCNVector3ArrayForAccessor(channel.sampler.output);
-                } else {
-                    GLTFLogError(@"[GLTFKit2] Unknown animation channel path: %@.", channel.target.path);
-                    continue;
-                }
-                caAnimation.keyTimes = baseKeyTimes;
-                switch (channel.sampler.interpolationMode) {
-                    case GLTFInterpolationModeLinear:
-                        caAnimation.calculationMode = kCAAnimationLinear;
-                        break;
-                    case GLTFInterpolationModeStep:
-                        caAnimation.calculationMode = kCAAnimationDiscrete;
-                        caAnimation.keyTimes = [@[@(0.0)] arrayByAddingObjectsFromArray:caAnimation.keyTimes];
-                        break;
-                    case GLTFInterpolationModeCubic:
-                        caAnimation.calculationMode = kCAAnimationCubic;
-                        // CAKeyframeAnimation doesn't support explicit in- and out-tangents,
-                        // so we assume them to be zero, resulting in Catmull-Rom interpolation.
-                        // TODO: If possible, convert provided tangents into Kochanek–Bartels form.
-                        __block NSMutableArray *knots = [NSMutableArray array];
-                        [caAnimation.values enumerateObjectsUsingBlock:^(id value, NSUInteger i, BOOL *stop) {
-                            if (((i - 1) % 3) == 0) {
-                                [knots addObject:caAnimation.values[i]];
-                            }
-                        }];
-                        caAnimation.values = knots;
-                        break;
-                }
-                caAnimation.beginTime = channelMinKeyTime - minChannelTime;
-                caAnimation.duration = channelMaxKeyTime - channelMinKeyTime;
-                [caChannels addObject:caAnimation];
+                GLTFLogError(@"[GLTFKit2] Unknown animation channel path: %@.", path);
             }
         }
         CAAnimationGroup *channelGroup = [CAAnimationGroup animation];

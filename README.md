@@ -129,15 +129,15 @@ Below is a checklist of glTF features and their current level of support.
 
 #### Morph Targets
 - [x] Morph targets
-  
+
 #### Animation
 - [x] Translation animations
 - [x] Rotation animations
 - [x] Scale animations
 - [x] Morph target weight animations
 - [x] Linear interpolation
-- [ ] Discrete animations
-- [ ] Cubic spline interpolation
+- [x] Discrete animations
+- [x] Cubic spline interpolation
 
 #### Skinning
 - [x] Joint matrix calculation
@@ -170,6 +170,8 @@ Below is a checklist of glTF features and their current level of support.
  - [ ] KHR_xmp_json_ld
 
  Extension support indicates that an extension's features are available as first-class objects through the `GLTFAsset` API. Not all features are available after an asset is bridged to another framework (e.g. SceneKit) that does not have support for such features. In particular, no Apple-provided rendering engine supports transmission or volume rendering at this time.
+
+ The SceneKit converter samples cubic interpolating curves at 30 Hz or higher. The RealityKit converter samples linear, step, and cubic spline channels at 30 Hz or higher. On supported platforms, the RealityKit converter imports morph target position deltas and applies node weights, but normal and tangent deltas are ignored.
 
 ### Conformance
 

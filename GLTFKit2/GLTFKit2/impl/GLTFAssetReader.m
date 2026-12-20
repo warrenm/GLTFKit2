@@ -1176,7 +1176,13 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
             memcpy(&transform, m, sizeof(float) * 16);
             node.matrix = transform;
         }
-        // TODO: morph target weights
+        if (n->weights_count > 0) {
+            NSMutableArray *weights = [NSMutableArray arrayWithCapacity:n->weights_count];
+            for (size_t j = 0; j < n->weights_count; ++j) {
+                [weights addObject:@(n->weights[j])];
+            }
+            node.weights = weights;
+        }
         if (n->has_mesh_gpu_instancing) {
             cgltf_mesh_gpu_instancing *mi = &n->mesh_gpu_instancing;
             NSMutableArray *attributes = [NSMutableArray array];

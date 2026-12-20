@@ -218,6 +218,14 @@ GLTFKIT2_EXPORT
 extern NSData *GLTFPackedDataForAccessor(GLTFAccessor * accessor);
 extern NSData *GLTFTransformPackedDataToFloat(NSData *sourceData, GLTFAccessor *sourceAccessor);
 
+// Hermite coefficients in glTF order: value, outgoing tangent, incoming tangent, value.
+// t is normalized within the segment, while the tangents are derivatives per second.
+static inline simd_float4 GLTFCubicSplineCoefficients(float t, float duration) {
+    float t2 = t * t, t3 = t2 * t;
+    return simd_make_float4(2 * t3 - 3 * t2 + 1, duration * (t3 - 2 * t2 + t),
+                            duration * (t3 - t2), 3 * t2 - 2 * t3);
+}
+
 @class GLTFAnimationChannel;
 @class GLTFAnimationSampler;
 
