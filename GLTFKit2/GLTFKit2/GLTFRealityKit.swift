@@ -695,8 +695,8 @@ public class GLTFRealityKitLoader {
             nodeEntity.components.set(meshComponent)
         }
 
-        #if compiler(>=6.4) && (os(iOS) || os(visionOS)) && !targetEnvironment(simulator)
-        if #available(iOS 27.0, visionOS 27.0, *) {
+        #if compiler(>=6.4) && (os(iOS) || os(visionOS) || os(macOS)) && !targetEnvironment(simulator)
+        if #available(macOS 27.0, iOS 27.0, visionOS 27.0, *) {
             if let gltfMesh = gltfNode.mesh {
                 // Gaussian splats aren't meshes, so we handle them separately, creating an
                 // individual splat entity per splat primitive.
@@ -903,8 +903,8 @@ public class GLTFRealityKitLoader {
         return part
     }
 
-    #if compiler(>=6.4) && (os(iOS) || os(visionOS)) && !targetEnvironment(simulator)
-    @available(iOS 27.0, visionOS 27.0, *)
+    #if compiler(>=6.4) && (os(macOS) || os(iOS) || os(visionOS)) && !targetEnvironment(simulator)
+    @available(macOS 27.0, iOS 27.0, visionOS 27.0, *)
     @MainActor func convert(splatPrimitive gltfPrimitive: GLTFPrimitive) throws -> (GaussianSplatResource, BoundingBox) {
         guard let positionAttribute = gltfPrimitive.attribute(forName: GLTFAttributeSemantic.position.rawValue) else {
             throw NSError(domain: GLTFErrorDomain,
@@ -968,7 +968,7 @@ public class GLTFRealityKitLoader {
         return (resource, bounds)
     }
 
-    @available(iOS 27.0, visionOS 27.0, *)
+    @available(macOS 27.0, iOS 27.0, visionOS 27.0, *)
     @MainActor func packedSphericalHarmonics(for gltfPrimitive: GLTFPrimitive) throws ->
         (GaussianSplatResource.BufferDescriptor, GaussianSplatResource.SphericalHarmonicDegree)
     {
