@@ -128,6 +128,7 @@ typedef enum cgltf_result
 	cgltf_result_io_error,
 	cgltf_result_out_of_memory,
 	cgltf_result_legacy_gltf,
+	cgltf_result_unsupported_version,
     cgltf_result_max_enum
 } cgltf_result;
 
@@ -558,6 +559,8 @@ typedef struct cgltf_material
 	cgltf_bool has_specular;
 	cgltf_bool has_sheen;
 	cgltf_bool has_emissive_strength;
+	cgltf_bool has_core_emissive_strength;
+	cgltf_float core_emissive_strength;
 	cgltf_bool has_iridescence;
 	cgltf_bool has_diffuse_transmission;
 	cgltf_bool has_anisotropy;
@@ -733,7 +736,9 @@ struct cgltf_node {
 	cgltf_bool has_node_selectability;
 	cgltf_bool selectable;
 	cgltf_bool has_node_visibility;
-	cgltf_bool visible;
+	cgltf_bool has_core_visibility;
+	cgltf_bool core_visible;
+	cgltf_bool visible; /* Effective local value after extension precedence. */
 	cgltf_bool has_mesh_gpu_instancing;
 	cgltf_mesh_gpu_instancing mesh_gpu_instancing;
 	cgltf_size extensions_count;
@@ -790,6 +795,7 @@ typedef struct cgltf_asset {
 	char* generator;
 	char* version;
 	char* min_version;
+	cgltf_bool uses_core_2_1; /* Promoted features require an explicit minVersion. */
 	cgltf_extras extras;
 	cgltf_size extensions_count;
 	cgltf_extension* extensions;
@@ -893,6 +899,7 @@ cgltf_size cgltf_decode_string(char* string);
 cgltf_size cgltf_decode_uri(char* uri);
 
 cgltf_result cgltf_validate(cgltf_data* data);
+cgltf_result cgltf_validate_promotions(const cgltf_data* data);
 
 void cgltf_free(cgltf_data* data);
 
@@ -1622,8 +1629,86 @@ static cgltf_size cgltf_calc_index_bound(cgltf_buffer_view* buffer_view, cgltf_s
 #define CGLTF_ASSERT_IF(cond, result) if (cond) return result;
 #endif
 
+static cgltf_bool cgltf_valid_attribute_component(const cgltf_attribute* attribute, cgltf_bool morph, cgltf_bool quantized)
+{
+	const cgltf_accessor* accessor = attribute->data;
+	if (!accessor) return 0;
+	cgltf_component_type type = accessor->component_type;
+	if (type == cgltf_component_type_r_32f) return 1;
+
+	cgltf_bool signed_int = type == cgltf_component_type_r_8 || type == cgltf_component_type_r_16;
+	cgltf_bool unsigned_int = type == cgltf_component_type_r_8u || type == cgltf_component_type_r_16u;
+	switch (attribute->type)
+	{
+	case cgltf_attribute_type_position:
+		return quantized && (signed_int || (!morph && unsigned_int));
+	case cgltf_attribute_type_normal:
+	case cgltf_attribute_type_tangent:
+		return quantized && signed_int && accessor->normalized;
+	case cgltf_attribute_type_texcoord:
+		if (accessor->normalized && (unsigned_int || (morph && signed_int))) return 1;
+		return quantized && (signed_int || (!morph && unsigned_int));
+	default:
+		return 1; // Unaffected by KHR_mesh_quantization.
+	}
+}
+
+// Check promoted representations without loading buffers or opening external images.
+cgltf_result cgltf_validate_promotions(const cgltf_data* data)
+{
+	cgltf_bool quantized = data->asset.uses_core_2_1;
+	for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
+	{
+		if (strcmp(data->extensions_required[i], "KHR_mesh_quantization") == 0)
+		{
+			quantized = 1;
+		}
+	}
+
+	if (!data->asset.uses_core_2_1)
+	{
+		for (cgltf_size i = 0; i < data->textures_count; ++i)
+		{
+			const cgltf_image* image = data->textures[i].image;
+			if (!image) continue;
+			if ((image->mime_type && strcmp(image->mime_type, "image/webp") == 0) ||
+				(image->uri && strncmp(image->uri, "data:image/webp", 15) == 0 &&
+				 (image->uri[15] == ';' || image->uri[15] == ',')))
+			{
+				return cgltf_result_invalid_gltf;
+			}
+		}
+	}
+
+	for (cgltf_size i = 0; i < data->meshes_count; ++i)
+	{
+		for (cgltf_size j = 0; j < data->meshes[i].primitives_count; ++j)
+		{
+			const cgltf_primitive* primitive = &data->meshes[i].primitives[j];
+			for (cgltf_size k = 0; k < primitive->attributes_count; ++k)
+			{
+				if (!cgltf_valid_attribute_component(&primitive->attributes[k], 0, quantized))
+					return cgltf_result_invalid_gltf;
+			}
+			for (cgltf_size k = 0; k < primitive->targets_count; ++k)
+			{
+				const cgltf_morph_target* target = &primitive->targets[k];
+				for (cgltf_size m = 0; m < target->attributes_count; ++m)
+				{
+					if (!cgltf_valid_attribute_component(&target->attributes[m], 1, quantized))
+						return cgltf_result_invalid_gltf;
+				}
+			}
+		}
+	}
+	return cgltf_result_success;
+}
+
 cgltf_result cgltf_validate(cgltf_data* data)
 {
+	cgltf_result promotions = cgltf_validate_promotions(data);
+	if (promotions != cgltf_result_success) return promotions;
+
 	for (cgltf_size i = 0; i < data->accessors_count; ++i)
 	{
 		cgltf_accessor* accessor = &data->accessors[i];
@@ -2775,6 +2860,7 @@ cgltf_size cgltf_accessor_unpack_indices(const cgltf_accessor* accessor, void* o
 #define CGLTF_ERROR_JSON -1
 #define CGLTF_ERROR_NOMEM -2
 #define CGLTF_ERROR_LEGACY -3
+#define CGLTF_ERROR_UNSUPPORTED_VERSION -4
 
 #define CGLTF_CHECK_TOKTYPE(tok_, type_) if ((tok_).type != (type_)) { return CGLTF_ERROR_JSON; }
 #define CGLTF_CHECK_TOKTYPE_RET(tok_, type_, ret_) if ((tok_).type != (type_)) { return ret_; }
@@ -4864,7 +4950,7 @@ static int cgltf_parse_json_texture(cgltf_options* options, jsmntok_t const* tok
 	return i;
 }
 
-static int cgltf_parse_json_material(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_material* out_material)
+static int cgltf_parse_json_material(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_material* out_material, cgltf_bool core_2_1)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
 
@@ -4896,6 +4982,18 @@ static int cgltf_parse_json_material(cgltf_options* options, jsmntok_t const* to
 		{
 			out_material->has_pbr_metallic_roughness = 1;
 			i = cgltf_parse_json_pbr_metallic_roughness(options, tokens, i + 1, json_chunk, &out_material->pbr_metallic_roughness);
+		}
+		else if (core_2_1 && cgltf_json_strcmp(tokens+i, json_chunk, "emissiveStrength") == 0)
+		{
+			++i;
+			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+			char first = (char)json_chunk[tokens[i].start];
+			if (first != '-' && (first < '0' || first > '9')) return CGLTF_ERROR_JSON;
+			out_material->has_core_emissive_strength = 1;
+			out_material->core_emissive_strength = cgltf_json_to_float(tokens + i, json_chunk);
+			if (out_material->core_emissive_strength < 0 || out_material->core_emissive_strength > FLT_MAX)
+				return CGLTF_ERROR_JSON;
+			++i;
 		}
 		else if (cgltf_json_strcmp(tokens+i, json_chunk, "emissiveFactor") == 0)
 		{
@@ -5098,7 +5196,7 @@ static int cgltf_parse_json_materials(cgltf_options* options, jsmntok_t const* t
 
 	for (cgltf_size j = 0; j < out_data->materials_count; ++j)
 	{
-		i = cgltf_parse_json_material(options, tokens, i, json_chunk, &out_data->materials[j]);
+		i = cgltf_parse_json_material(options, tokens, i, json_chunk, &out_data->materials[j], out_data->asset.uses_core_2_1);
 		if (i < 0)
 		{
 			return i;
@@ -5862,6 +5960,17 @@ static int cgltf_parse_json_lights(cgltf_options* options, jsmntok_t const* toke
 	return i;
 }
 
+static int cgltf_parse_json_bool(jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_bool* value)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+	*value = cgltf_json_to_bool(tokens + i, json_chunk);
+	if (!*value && (tokens[i].end - tokens[i].start != 5 || memcmp(json_chunk + tokens[i].start, "false", 5) != 0))
+	{
+		return CGLTF_ERROR_JSON;
+	}
+	return i + 1;
+}
+
 static int cgltf_parse_json_node_flag(jsmntok_t const* tokens, int i, const uint8_t* json_chunk, const char* key, cgltf_bool* value)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
@@ -5872,13 +5981,8 @@ static int cgltf_parse_json_node_flag(jsmntok_t const* tokens, int i, const uint
 		if (cgltf_json_strcmp(tokens + i, json_chunk, key) == 0)
 		{
 			++i;
-			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
-			*value = cgltf_json_to_bool(tokens + i, json_chunk);
-			if (!*value && (tokens[i].end - tokens[i].start != 5 || memcmp(json_chunk + tokens[i].start, "false", 5) != 0))
-			{
-				return CGLTF_ERROR_JSON;
-			}
-			++i;
+			i = cgltf_parse_json_bool(tokens, i, json_chunk, value);
+			if (i < 0) return i;
 		}
 		else
 		{
@@ -5889,7 +5993,7 @@ static int cgltf_parse_json_node_flag(jsmntok_t const* tokens, int i, const uint
 	return i;
 }
 
-static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_node* out_node)
+static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_node* out_node, cgltf_bool core_2_1)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
 
@@ -5915,6 +6019,11 @@ static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens
 		if (cgltf_json_strcmp(tokens+i, json_chunk, "name") == 0)
 		{
 			i = cgltf_parse_json_string(options, tokens, i + 1, json_chunk, &out_node->name);
+		}
+		else if (core_2_1 && cgltf_json_strcmp(tokens+i, json_chunk, "visible") == 0)
+		{
+			out_node->has_core_visibility = 1;
+			i = cgltf_parse_json_bool(tokens, i + 1, json_chunk, &out_node->core_visible);
 		}
 		else if (cgltf_json_strcmp(tokens+i, json_chunk, "children") == 0)
 		{
@@ -6083,6 +6192,11 @@ static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens
 		}
 	}
 
+	if (out_node->has_core_visibility && !out_node->has_node_visibility)
+	{
+		out_node->visible = out_node->core_visible;
+	}
+
 	return i;
 }
 
@@ -6096,7 +6210,7 @@ static int cgltf_parse_json_nodes(cgltf_options* options, jsmntok_t const* token
 
 	for (cgltf_size j = 0; j < out_data->nodes_count; ++j)
 	{
-		i = cgltf_parse_json_node(options, tokens, i, json_chunk, &out_data->nodes[j]);
+		i = cgltf_parse_json_node(options, tokens, i, json_chunk, &out_data->nodes[j], out_data->asset.uses_core_2_1);
 		if (i < 0)
 		{
 			return i;
@@ -6531,6 +6645,38 @@ static int cgltf_parse_json_variants(cgltf_options* options, jsmntok_t const* to
 	return i;
 }
 
+typedef struct cgltf_version
+{
+	cgltf_uint major;
+	cgltf_uint minor;
+} cgltf_version;
+
+static cgltf_bool cgltf_parse_version(const char* str, cgltf_version* version)
+{
+	if (!str) return 0;
+	for (int part = 0; part < 2; ++part)
+	{
+		const char* start = str;
+		cgltf_uint value = 0;
+		while (*str >= '0' && *str <= '9')
+		{
+			if (str - start == 9) return 0;
+			value = value * 10 + (*str++ - '0');
+		}
+		if (str == start || (str - start > 1 && *start == '0')) return 0;
+		if (part == 0)
+		{
+			if (*str++ != '.') return 0;
+			version->major = value;
+		}
+		else
+		{
+			version->minor = value;
+		}
+	}
+	return *str == 0;
+}
+
 static int cgltf_parse_json_asset(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_asset* out_asset)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
@@ -6577,10 +6723,23 @@ static int cgltf_parse_json_asset(cgltf_options* options, jsmntok_t const* token
 		}
 	}
 
-	if (out_asset->version && CGLTF_ATOF(out_asset->version) < 2)
+	cgltf_version version;
+	cgltf_version minimum = { 2, 0 };
+	if (!cgltf_parse_version(out_asset->version, &version) ||
+		(out_asset->min_version && !cgltf_parse_version(out_asset->min_version, &minimum)))
 	{
-		return CGLTF_ERROR_LEGACY;
+		return CGLTF_ERROR_JSON;
 	}
+	if (version.major < 2) return CGLTF_ERROR_LEGACY;
+	if (minimum.major > version.major || (minimum.major == version.major && minimum.minor > version.minor))
+	{
+		return CGLTF_ERROR_JSON;
+	}
+	if (version.major != 2 || minimum.major != 2 || minimum.minor > 1)
+	{
+		return CGLTF_ERROR_UNSUPPORTED_VERSION;
+	}
+	out_asset->uses_core_2_1 = minimum.minor >= 1;
 
 	return i;
 }
@@ -6648,15 +6807,27 @@ static int cgltf_parse_json_root(cgltf_options* options, jsmntok_t const* tokens
 	int size = tokens[i].size;
 	++i;
 
+	// Negotiate before interpreting version-dependent properties, regardless of key order.
+	int asset_key = i;
+	for (int j = 0; j < size; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[asset_key]);
+		if (cgltf_json_strcmp(tokens + asset_key, json_chunk, "asset") == 0)
+		{
+			int end = cgltf_parse_json_asset(options, tokens, asset_key + 1, json_chunk, &out_data->asset);
+			if (end < 0) return end;
+			break;
+		}
+		asset_key = cgltf_skip_json(tokens, asset_key + 1);
+		if (asset_key < 0) return asset_key;
+	}
+	if (!out_data->asset.version) return CGLTF_ERROR_JSON;
+
 	for (int j = 0; j < size; ++j)
 	{
 		CGLTF_CHECK_KEY(tokens[i]);
 
-		if (cgltf_json_strcmp(tokens + i, json_chunk, "asset") == 0)
-		{
-			i = cgltf_parse_json_asset(options, tokens, i + 1, json_chunk, &out_data->asset);
-		}
-		else if (cgltf_json_strcmp(tokens + i, json_chunk, "meshes") == 0)
+		if (cgltf_json_strcmp(tokens + i, json_chunk, "meshes") == 0)
 		{
 			i = cgltf_parse_json_meshes(options, tokens, i + 1, json_chunk, out_data);
 		}
@@ -6893,6 +7064,7 @@ cgltf_result cgltf_parse_json(cgltf_options* options, const uint8_t* json_chunk,
 		{
 		case CGLTF_ERROR_NOMEM: return cgltf_result_out_of_memory;
 		case CGLTF_ERROR_LEGACY: return cgltf_result_legacy_gltf;
+		case CGLTF_ERROR_UNSUPPORTED_VERSION: return cgltf_result_unsupported_version;
 		default: return cgltf_result_invalid_gltf;
 		}
 	}

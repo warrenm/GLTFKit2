@@ -23,6 +23,7 @@ enum {
     GLTFErrorCodeNoDataToLoad         = 1010,
     GLTFErrorCodeFailedToLoad         = 1011,
     GLTFErrorCodeUnsupportedExtension = 1012,
+    GLTFErrorCodeUnsupportedVersion   = 1013,
 
     // These cases cover higher-level conversion scenarios
     GLTFErrorCodeNoDefaultScene           = 1020,
