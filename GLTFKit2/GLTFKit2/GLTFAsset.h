@@ -503,6 +503,16 @@ GLTFKIT2_EXPORT
 @end
 
 GLTFKIT2_EXPORT
+@interface GLTFRetroreflectionParams : GLTFObject
+
+/// Blend between forward and retroreflective microfacet responses, from 0 (default) to 1.
+@property (nonatomic, assign) float retroreflectionFactor;
+/// The red channel multiplies retroreflectionFactor.
+@property (nonatomic, nullable) GLTFTextureParams *retroreflectionTexture;
+
+@end
+
+GLTFKIT2_EXPORT
 @interface GLTFSheenParams : GLTFObject
 
 @property (nonatomic, assign) simd_float3 sheenColorFactor;
@@ -549,6 +559,7 @@ GLTFKIT2_EXPORT
 @property (nonatomic, nullable) GLTFDiffuseTransmissionParams *diffuseTransmission;
 @property (nonatomic, nullable) GLTFVolumeParams *volume;
 @property (nonatomic, nullable) GLTFClearcoatParams *clearcoat;
+@property (nonatomic, nullable) GLTFRetroreflectionParams *retroreflection;
 @property (nonatomic, nullable) GLTFSheenParams *sheen;
 @property (nonatomic, nullable) GLTFIridescence *iridescence;
 @property (nonatomic, nullable) GLTFAnisotropyParams *anisotropy;

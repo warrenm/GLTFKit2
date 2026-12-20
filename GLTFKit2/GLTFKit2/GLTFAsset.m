@@ -863,6 +863,9 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
 @implementation GLTFClearcoatParams
 @end
 
+@implementation GLTFRetroreflectionParams
+@end
+
 @implementation GLTFSheenParams
 
 - (instancetype)init {

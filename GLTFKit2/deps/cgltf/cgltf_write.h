@@ -93,6 +93,7 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 #define CGLTF_EXTENSION_FLAG_NODE_HOVERABILITY (1 << 21)
 #define CGLTF_EXTENSION_FLAG_NODE_SELECTABILITY (1 << 22)
 #define CGLTF_EXTENSION_FLAG_NODE_VISIBILITY (1 << 23)
+#define CGLTF_EXTENSION_FLAG_MATERIALS_RETROREFLECTION (1 << 24)
 
 typedef struct {
 	char* buffer;
@@ -638,6 +639,10 @@ static void cgltf_write_material(cgltf_write_context* context, const cgltf_mater
 		context->extension_flags |= CGLTF_EXTENSION_FLAG_MATERIALS_CLEARCOAT;
 	}
 
+	if (material->has_retroreflection)
+	{
+		context->extension_flags |= CGLTF_EXTENSION_FLAG_MATERIALS_RETROREFLECTION;
+	}
 	if (material->has_transmission)
 	{
 		context->extension_flags |= CGLTF_EXTENSION_FLAG_MATERIALS_TRANSMISSION;
@@ -703,7 +708,7 @@ static void cgltf_write_material(cgltf_write_context* context, const cgltf_mater
 		cgltf_write_line(context, "}");
 	}
 
-	if (material->unlit || material->has_pbr_specular_glossiness || material->has_clearcoat || material->has_ior || material->has_specular || material->has_transmission || material->has_sheen || material->has_volume || material->has_emissive_strength || material->has_iridescence || material->has_anisotropy || material->has_dispersion || material->has_diffuse_transmission)
+	if (material->unlit || material->has_pbr_specular_glossiness || material->has_clearcoat || material->has_ior || material->has_specular || material->has_transmission || material->has_retroreflection || material->has_sheen || material->has_volume || material->has_emissive_strength || material->has_iridescence || material->has_anisotropy || material->has_dispersion || material->has_diffuse_transmission)
 	{
 		cgltf_write_line(context, "\"extensions\": {");
 		if (material->has_clearcoat)
@@ -735,6 +740,14 @@ static void cgltf_write_material(cgltf_write_context* context, const cgltf_mater
 			{
 				cgltf_write_floatarrayprop(context, "specularColorFactor", params->specular_color_factor, 3);
 			}
+			cgltf_write_line(context, "}");
+		}
+		if (material->has_retroreflection)
+		{
+			const cgltf_retroreflection* params = &material->retroreflection;
+			cgltf_write_line(context, "\"KHR_materials_retroreflection\": {");
+			CGLTF_WRITE_TEXTURE_INFO("retroreflectionTexture", params->retroreflection_texture);
+			cgltf_write_floatprop(context, "retroreflectionFactor", params->retroreflection_factor, 0.0f);
 			cgltf_write_line(context, "}");
 		}
 		if (material->has_transmission)
@@ -1335,6 +1348,9 @@ static void cgltf_write_extensions(cgltf_write_context* context, uint32_t extens
 	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_MATERIALS_SPECULAR) {
 		cgltf_write_stritem(context, "KHR_materials_specular");
+	}
+	if (extension_flags & CGLTF_EXTENSION_FLAG_MATERIALS_RETROREFLECTION) {
+		cgltf_write_stritem(context, "KHR_materials_retroreflection");
 	}
 	if (extension_flags & CGLTF_EXTENSION_FLAG_MATERIALS_TRANSMISSION) {
 		cgltf_write_stritem(context, "KHR_materials_transmission");
