@@ -17,15 +17,12 @@ func unlerp(_ a: Float, _ b: Float, _ t: Float) -> Float {
     return (t - a) / (b - a)
 }
 
-func cubic_interp(_ a: SIMD3<Float>, _ b: SIMD3<Float>,
-                  _ inTangent: SIMD3<Float>, _ outTangent: SIMD3<Float>,
-                  _ t: Float, _ dT: Float) -> SIMD3<Float>
-{
-    let t2 = t * t, t3 = t2 * t
-    return (2 * t3 - 3 * t2 + 1) * a +
-           dT * (t3 - 2 * t2 + t) * inTangent +
-           (-2 * t3 + 3 * t2) * b +
-           dT * (t3 - t2) * outTangent
+private func cubicInterpolation<T: SIMD>(_ values: [T], key: Int, t: Float, duration: Float) -> T where T.Scalar == Float {
+    let c = GLTFCubicSplineCoefficients(t, duration)
+    let i = key * 3 + 1
+    let left = values[i] * c.x + values[i + 1] * c.y
+    let right = values[i + 2] * c.z + values[i + 3] * c.w
+    return left + right
 }
 
 protocol GLTFAnimatedValue {
@@ -52,11 +49,11 @@ extension GLTFAnimatedValue {
     func keyTimeIndicesForTime(_ time: Float) -> (index: Int, nextIndex: Int)? {
         guard !keyTimes.isEmpty else { return nil }
         if time <= keyTimes[0] {
-            return keyTimes.count > 1 ? (0, 1) : (0, 0)
+            return (0, 0)
         }
         if time >= keyTimes[keyTimes.count - 1] {
             let lastIndex = keyTimes.count - 1
-            return lastIndex > 0 ? (lastIndex - 1, lastIndex) : (lastIndex, lastIndex)
+            return (lastIndex, lastIndex)
         }
         // Binary search
         var low = 0
@@ -95,7 +92,7 @@ class GLTFAnimatedVector3 : GLTFAnimatedValue {
         }
 
         if index == nextIndex {
-            return values[index]
+            return values[interpolation == .cubic ? index * 3 + 1 : index]
         }
 
         let t0 = keyTimes[index]
@@ -108,9 +105,7 @@ class GLTFAnimatedVector3 : GLTFAnimatedValue {
         case .linear:
             return lerp(values[index], values[nextIndex], factor)
         case .cubic:
-            return cubic_interp(values[index * 3 + 1], values[nextIndex * 3 + 1],
-                                values[index * 3 + 2], values[nextIndex * 3 + 0],
-                                factor, (t1 - t0))
+            return cubicInterpolation(values, key: index, t: factor, duration: t1 - t0)
         default:
             return lerp(values[index], values[nextIndex], factor)
         }
@@ -119,12 +114,12 @@ class GLTFAnimatedVector3 : GLTFAnimatedValue {
 
 class GLTFAnimatedQuaternion : GLTFAnimatedValue {
     let keyTimes: [Float]
-    let values: [simd_quatf]
+    let values: [SIMD4<Float>]
     let interpolation: GLTFInterpolationMode
 
     init(keyTimes: [Float], values: [simd_quatf], interpolation: GLTFInterpolationMode) {
         self.keyTimes = keyTimes
-        self.values = values
+        self.values = values.map { $0.vector }
         self.interpolation = interpolation
     }
 
@@ -132,11 +127,11 @@ class GLTFAnimatedQuaternion : GLTFAnimatedValue {
         guard !values.isEmpty else { return simd_quatf() }
 
         guard let (index, nextIndex) = keyTimeIndicesForTime(time) else {
-            return values[0]
+            return simd_quatf(vector: values[0])
         }
 
         if index == nextIndex {
-            return values[index]
+            return simd_quatf(vector: values[interpolation == .cubic ? index * 3 + 1 : index])
         }
 
         let t0 = keyTimes[index]
@@ -145,14 +140,12 @@ class GLTFAnimatedQuaternion : GLTFAnimatedValue {
 
         switch interpolation {
         case .step:
-            return values[index]
-        case .linear:
-            return simd_slerp(values[index], values[nextIndex], factor)
+            return simd_quatf(vector: values[index])
         case .cubic:
-            // TODO: cubic quaternion interpolation
-            return simd_slerp(values[index * 3 + 1], values[nextIndex * 3 + 1], factor)
+            let vector = cubicInterpolation(values, key: index, t: factor, duration: t1 - t0)
+            return simd_quatf(vector: simd_normalize(vector))
         default:
-            return simd_slerp(values[index], values[nextIndex], factor)
+            return simd_slerp(simd_quatf(vector: values[index]), simd_quatf(vector: values[nextIndex]), factor)
         }
     }
 }
@@ -221,6 +214,6 @@ class GLTFTransformSampler {
 
         let duration = maxTime - minTime
         let averageKeyDuration = duration / Float(max(translationTimes.count, max(rotationTimes.count, scaleTimes.count)))
-        recommendedSampleInterval = averageKeyDuration > maximumSampleInterval ? maximumSampleInterval : averageKeyDuration
+        recommendedSampleInterval = duration > 0 ? min(averageKeyDuration, maximumSampleInterval) : maximumSampleInterval
     }
 }

@@ -64,23 +64,8 @@ func packedFloatArray(for accessor: GLTFAccessor) -> [Float]? {
         print("[GLTFKit2] Unsupported scalar component type for conversion to packed float array: \(accessor.componentType). Please file an issue if you see this message.")
         return nil
     }
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data else { return nil }
-    let valueCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let inputStride = bufferView.stride == 0 ? MemoryLayout<Float>.stride : bufferView.stride
-    let values = [Float](unsafeUninitializedCapacity: valueCount) { buffer, initializedCount in
-        bufferData.withUnsafeBytes({ rawPtr in
-            // TODO: Fast path when stride == 4
-            for i in 0..<valueCount {
-                guard let floatPtr = rawPtr.baseAddress?.advanced(by: offset + inputStride * i)
-                    .assumingMemoryBound(to: Float.self) else { initializedCount = 0; return }
-                buffer[i] = floatPtr.pointee
-            }
-            initializedCount = valueCount
-        })
-    }
-    return values
+    let data = GLTFPackedDataForAccessor(accessor)
+    return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
 }
 
 func packedFloat2Array(for accessor: GLTFAccessor, flipVertically: Bool = false) -> [SIMD2<Float>]? {
@@ -576,12 +561,19 @@ class GLTFRealityKitResourceContext {
 }
 
 @available(macOS 12.0, iOS 15.0, tvOS 26.0, *)
-extension GLTFNode {
-    var bindPath: BindTarget.EntityPath {
-        if let parent = self.parent {
-            return parent.bindPath.entity(self.name ?? "")
+private extension GLTFMesh {
+    var blendShapeNames: [String] {
+        let names = targetNames ?? []
+        var used = Set<String>()
+        guard let primitive = primitives.first else { return [] }
+        return primitive.targets.indices.map { index in
+            let proposed = index < names.count ? names[index] : ""
+            var name = proposed.isEmpty ? "Target\(index)" : proposed
+            while !used.insert(name).inserted {
+                name += "_\(index)"
+            }
+            return name
         }
-        return BindTarget.entity(self.name ?? "")
     }
 }
 
@@ -603,6 +595,7 @@ public class GLTFRealityKitLoader {
 #endif
     private let nameGenerator = UniqueNameGenerator()
 
+    private var nodePaths = [UUID : BindTarget.EntityPath]()
     private var pathsForSkeletonIDs: [/*MeshResource.Skeleton.ID*/String : BindTarget.EntityPath] = [:]
     private var skeletonIDsByJointName: [String: [/*MeshResource.Skeleton.ID*/String]] = [:]
     private var skeletonTransformsByJointName : [String: Transform] = [:]
@@ -646,8 +639,6 @@ public class GLTFRealityKitLoader {
             fatalError("Error when converting scene: \(error)")
         }
 
-        // TODO: Morph targets
-
         if #available(macOS 14.0, iOS 17.0, visionOS 2.0, *) {
             for animation in asset?.animations ?? [] {
                 let rkAnimation = try? convert(animation: animation)
@@ -664,6 +655,9 @@ public class GLTFRealityKitLoader {
         // TODO: This only ensures uniqueness for unnamed nodes; the asset could still contain duplicate names.
         nodeEntity.name = gltfNode.name ?? nameGenerator.nextUniqueName(prefix: "Node")
 
+        let parentPath = gltfNode.parent.flatMap { nodePaths[$0.identifier] }
+        let path = parentPath?.entity(nodeEntity.name) ?? BindTarget.entity(nodeEntity.name)
+        nodePaths[gltfNode.identifier] = path
         nodeEntity.transform = Transform(matrix: gltfNode.matrix)
 
         var skeleton: Any?
@@ -673,7 +667,7 @@ public class GLTFRealityKitLoader {
                 if let meshSkeleton = convert(skin: skin, context: context) {
                     skeleton = meshSkeleton
                     // Cache some associations between joints, entities, and skeletons so we can look them up later.
-                    pathsForSkeletonIDs[meshSkeleton.id] = gltfNode.bindPath
+                    pathsForSkeletonIDs[meshSkeleton.id] = path
                     for joint in meshSkeleton.joints {
                         if joint.parentIndex == nil, let referenceNode = skin.skeleton {
                             // TODO: Calculate the total transformation between the joint and the skeleton node?
@@ -693,6 +687,23 @@ public class GLTFRealityKitLoader {
         if let gltfMesh = gltfNode.mesh,
            let meshComponent = try convert(mesh: gltfMesh, skeleton: skeleton, context: context) {
             nodeEntity.components.set(meshComponent)
+            #if compiler(>=6.0)
+            if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *) {
+                let names = gltfMesh.blendShapeNames
+                if !names.isEmpty {
+                    let mapping = BlendShapeWeightsMapping(meshResource: meshComponent.mesh)
+                    var component = BlendShapeWeightsComponent(weightsMapping: mapping)
+                    let weights = gltfNode.weights ?? gltfMesh.weights ?? []
+                    // RealityKit may enumerate the offsets in a different order from glTF.
+                    let defaults = Dictionary(uniqueKeysWithValues: zip(names, weights.map { $0.floatValue }))
+                    for var data in component.weightSet {
+                        data.weights = BlendShapeWeights(data.weightNames.map { defaults[$0] ?? 0 })
+                        _ = component.weightSet.set(data)
+                    }
+                    nodeEntity.components.set(component)
+                }
+            }
+            #endif
         }
 
         #if compiler(>=6.4) && (os(iOS) || os(visionOS) || os(macOS)) && !targetEnvironment(simulator)
@@ -790,9 +801,10 @@ public class GLTFRealityKitLoader {
 
         typealias PartMaterialPair = (MeshResource.Part, any RealityKit.Material)
         var primitiveMaterialIndex: Int = 0
+        let blendShapeNames = gltfMesh.blendShapeNames
         let partsAndMaterials = try gltfMesh.primitives.compactMap { primitive -> PartMaterialPair? in
             if let part = self.convert(primitive: primitive, materialIndex: primitiveMaterialIndex, 
-                                       skeletonID: skeletonID, context:context)
+                                       skeletonID: skeletonID, blendShapeNames: blendShapeNames, context: context)
             {
                 let material = try self.convert(material: primitive.material, context: context)
                 primitiveMaterialIndex += 1
@@ -831,7 +843,7 @@ public class GLTFRealityKitLoader {
     }
 
     func convert(primitive gltfPrimitive: GLTFPrimitive, materialIndex: Int = 0, skeletonID: String? = nil,
-                 context: GLTFRealityKitResourceContext) -> RealityKit.MeshResource.Part?
+                 blendShapeNames: [String], context: GLTFRealityKitResourceContext) -> RealityKit.MeshResource.Part?
     {
         if gltfPrimitive.primitiveType != .triangles {
             return nil
@@ -844,6 +856,26 @@ public class GLTFRealityKitLoader {
            let positionArray = packedFloat3Array(for: positionAttribute.accessor)
         {
             part[MeshBuffers.positions] = MeshBuffers.Positions(positionArray)
+
+            #if compiler(>=6.0)
+            if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *) {
+                // RealityKit takes position deltas. Keep a zero buffer for targets
+                // that only affect normals or tangents so weight indices stay aligned.
+                for (name, target) in zip(blendShapeNames, gltfPrimitive.targets) {
+                    let offsets: [SIMD3<Float>]
+                    if let accessor = target.first(where: { $0.name == "POSITION" })?.accessor,
+                       accessor.dimension == .vector3, accessor.count == positionArray.count {
+                        let data = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
+                        guard data.count == accessor.count * 12 else { continue }
+                        let view = PackedFloat3View(data)
+                        offsets = positionArray.indices.map { view[$0] }
+                    } else {
+                        offsets = Array(repeating: .zero, count: positionArray.count)
+                    }
+                    part.setBlendShapeOffsets(named: name, buffer: MeshBuffers.BlendShapeOffsets(offsets))
+                }
+            }
+            #endif
         }
 
         if let normalAttribute = gltfPrimitive.attribute(forName: "NORMAL"),
@@ -1170,6 +1202,56 @@ public class GLTFRealityKitLoader {
         return nil
     }
 
+    #if compiler(>=6.0)
+    @available(macOS 15.0, iOS 18.0, visionOS 2.0, *)
+    private func weightAnimation(_ sampler: GLTFAnimationSampler, names: [String],
+                                 path: BindTarget.EntityPath) -> AnimationDefinition? {
+        let mode = sampler.interpolationMode
+        let count = names.count
+        let stride = mode == .cubic ? 3 * count : count
+        guard count > 0, let times = packedFloatArray(for: sampler.input),
+              let start = times.first, let end = times.last,
+              let values = packedFloatArray(for: sampler.output),
+              values.count == times.count * stride else { return nil }
+
+        // Sample uniformly like transform animations, including the exact last key.
+        let duration = end - start
+        guard duration.isFinite, duration >= 0, duration * 30 < Float(Int.max) else { return nil }
+        let intervals = max(times.count - 1, Int(ceil(duration * 30)))
+        let interval = intervals > 0 ? duration / Float(intervals) : 1 / 30
+        guard interval > 0 else { return nil }
+        var key = 0
+        var frames = [BlendShapeWeights]()
+        for frame in 0...intervals {
+            let time = frame == intervals ? end : start + Float(frame) * interval
+            while key + 1 < times.count && times[key + 1] <= time {
+                key += 1
+            }
+            // Cubic keys contain three vectors of weights (in tangent, value, out tangent).
+            let base = key * stride + (mode == .cubic ? count : 0)
+            if mode == .step || key + 1 == times.count {
+                frames.append(BlendShapeWeights(values[base..<(base + count)]))
+                continue
+            }
+            let dt = times[key + 1] - times[key]
+            let t = unlerp(times[key], times[key + 1], time)
+            let c = GLTFCubicSplineCoefficients(t, dt)
+            let weights = (base..<(base + count)).map { i -> Float in
+                let a = values[i], b = values[i + stride]
+                if mode != .cubic { return lerp(a, b, t) }
+                let outgoing = values[i + count], incoming = values[i + stride - count]
+                return c.x * a + c.y * outgoing + c.z * incoming + c.w * b
+            }
+            frames.append(BlendShapeWeights(weights))
+        }
+        return SampledAnimation(weightNames: names, frames: frames,
+                                tweenMode: mode == .step ? .hold : .linear,
+                                frameInterval: interval, bindTarget: path.blendShapeWeights(),
+                                trimDuration: duration > 0 ? TimeInterval(duration) : nil,
+                                delay: TimeInterval(start))
+    }
+    #endif
+
     func convert(animation: GLTFAnimation) throws -> AnimationResource {
         let groupedChannels = animation.channels.reduce(into: [UUID : [GLTFAnimationChannel]]()) { partialResult, channel in
             guard let targetIdentifier = channel.target.node?.identifier else { return }
@@ -1190,16 +1272,20 @@ public class GLTFRealityKitLoader {
         }
         var jointAnimation = AnimatedJointData()
         var animations = [AnimationDefinition]()
-        for (_, channels) in groupedChannels {
-            if let _ = channels.first(where: { $0.target.path == GLTFAnimationPath.weights.rawValue }), channels.count == 1 {
-                continue // TODO: Implement morph target animation
+        for (identifier, channels) in groupedChannels {
+            guard let targetNode = channels.first?.target.node, let path = nodePaths[identifier] else { continue }
+            #if compiler(>=6.0)
+            if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *),
+               let channel = channels.first(where: { $0.target.path == GLTFAnimationPath.weights.rawValue }),
+               let names = targetNode.mesh?.blendShapeNames,
+               let animation = weightAnimation(channel.sampler, names: names, path: path) {
+                animations.append(animation)
             }
-            guard let targetNode = channels.first?.target.node else {
-                continue // Can't create an animation without at least one channel and a target
-            }
+            #endif
             let translationChannel = channels.first { $0.target.path == GLTFAnimationPath.translation.rawValue }
             let rotationChannel = channels.first { $0.target.path == GLTFAnimationPath.rotation.rawValue }
             let scaleChannel = channels.first { $0.target.path == GLTFAnimationPath.scale.rawValue }
+            guard translationChannel != nil || rotationChannel != nil || scaleChannel != nil else { continue }
             let transformSampler = GLTFTransformSampler(target: targetNode,
                                                         translationChannel: translationChannel,
                                                         rotationChannel: rotationChannel,
@@ -1218,10 +1304,12 @@ public class GLTFRealityKitLoader {
                 {
                     transformSampler.transform(at: $0)
                 }
+                let duration = transformSampler.endTime - transformSampler.startTime
                 let sampledAnimation = SampledAnimation(frames: frames,
                                                         tweenMode: transformSampler.hasStepChannel ? .hold : .linear,
                                                         frameInterval: transformSampler.recommendedSampleInterval,
-                                                        bindTarget: targetNode.bindPath.transform,
+                                                        bindTarget: path.transform,
+                                                        trimDuration: duration > 0 ? TimeInterval(duration) : nil,
                                                         delay: TimeInterval(transformSampler.startTime))
                 animations.append(sampledAnimation)
             }
