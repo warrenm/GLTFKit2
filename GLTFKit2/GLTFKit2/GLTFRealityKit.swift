@@ -362,10 +362,12 @@ class GLTFRealityKitResourceContext {
         return [MeshBuffers.textureCoordinates]
     }()
 
-    enum ColorMask : Int {
+    enum ColorMask : Equatable {
         case red
         case green
         case blue
+        case rgb, alpha
+        case mask(cutoff: Float, factor: Float)
         case all
 
         var textureSwizzle: MTLTextureSwizzleChannels {
@@ -376,7 +378,11 @@ class GLTFRealityKitResourceContext {
                 return MTLTextureSwizzleChannels(red: .green, green: .green, blue: .green, alpha: .alpha)
             case .blue:
                 return MTLTextureSwizzleChannels(red: .blue, green: .blue, blue: .blue, alpha: .alpha)
-            case .all:
+            case .rgb:
+                return MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .one)
+            case .alpha:
+                return MTLTextureSwizzleChannels(red: .alpha, green: .alpha, blue: .alpha, alpha: .one)
+            case .all, .mask:
                 return MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .alpha)
             }
         }
@@ -471,28 +477,11 @@ class GLTFRealityKitResourceContext {
         if cgImage == nil {
             cgImage = gltfImage.newCGImage()?.takeRetainedValue()
             if cgImage != nil {
-                #if os(visionOS)
-                // Image decoding is not as robust on visionOS as on other platforms,
-                // so we "pre-decode" here into a known-good image layout.
-                cgImage = decodeCGImage(cgImage!)
-                #endif
                 cgImagesForImageIdentifiers[gltfImage.identifier] = cgImage
             }
         }
-        guard let originalImage = cgImage else { return nil }
-
-        guard let sourceImage = (channels == .all) ? originalImage :
-                singleChannelImage(from: originalImage, channels: channels) else { return nil }
-
-        let options = TextureResource.CreateOptions(semantic: semantic)
-        let resource: TextureResource?
-        #if !os(tvOS)
-        resource = try? TextureResource.generate(from: sourceImage, options: options)
-        #else
-        // TODO: Consolidate into this newer initializer when we drop support for <visionOS 2.0, <macOS 15.0, and <iOS 18.0
-        resource = try? TextureResource(image: sourceImage, options: options)
-        #endif
-        guard let resource else { return nil }
+        guard let originalImage = cgImage,
+              let resource = imageResource(originalImage, channels: channels, semantic: semantic) else { return nil }
         if textureResourcesForImageIdentifiers[gltfImage.identifier] != nil {
             textureResourcesForImageIdentifiers[gltfImage.identifier]!.append((resource, channels))
         } else {
@@ -500,6 +489,73 @@ class GLTFRealityKitResourceContext {
         }
 
         return resource
+    }
+
+    @MainActor private func imageResource(_ image: CGImage, channels: ColorMask,
+                                          semantic: TextureResource.Semantic) -> TextureResource? {
+        let sourceImage: CGImage
+        switch channels {
+        case .rgb, .alpha, .mask:
+            guard let component = baseColorImage(from: image, channels: channels) else { return nil }
+            sourceImage = component
+        default:
+            #if os(visionOS)
+            guard let image = decodeCGImage(image) else { return nil }
+            #endif
+            guard let component = (channels == .all) ? image :
+                    singleChannelImage(from: image, channels: channels) else { return nil }
+            sourceImage = component
+        }
+        let options = TextureResource.CreateOptions(semantic: semantic)
+        #if !os(tvOS)
+        return try? TextureResource.generate(from: sourceImage, options: options)
+        #else
+        return try? TextureResource(image: sourceImage, options: options)
+        #endif
+    }
+
+    private func rgbaFormat(_ alpha: CGImageAlphaInfo) -> vImage_CGImageFormat? {
+        vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32,
+                             colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+                             bitmapInfo: CGBitmapInfo(rawValue: alpha.rawValue),
+                             renderingIntent: .defaultIntent)
+    }
+
+    private func straightRGBA(from image: CGImage) -> vImage_Buffer? {
+        guard let format = rgbaFormat(.last) else { return nil }
+        return try? vImage_Buffer(cgImage: image, format: format)
+    }
+
+    // Decode straight RGBA before dropping alpha. Drawing into a premultiplied
+    // context first would lose RGB at alpha zero and dim surviving mask texels.
+    private func baseColorImage(from image: CGImage, channels: ColorMask) -> CGImage? {
+        let hasAlpha = ![CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+        if !hasAlpha && channels == .rgb { return image }
+        if !hasAlpha && channels == .alpha { return nil }
+        guard var rgba = straightRGBA(from: image) else { return nil }
+        defer { rgba.free() }
+        if case let .mask(cutoff, factor) = channels {
+            // ARView still blends surviving mask texels. Quantize coverage before
+            // upload, caching each cutoff/factor separately for shared images.
+            let identity = Array(UInt8.min...UInt8.max)
+            let coverage = identity.map { Float($0) / 255 * factor >= cutoff ? UInt8.max : UInt8.min }
+            guard vImageTableLookUp_ARGB8888(&rgba, &rgba, identity, identity, identity, coverage,
+                                              vImage_Flags()) == kvImageNoError,
+                  let format = rgbaFormat(.last) else { return nil }
+            return try? rgba.createCGImage(format: format)
+        }
+        if channels == .rgb {
+            guard let format = rgbaFormat(.noneSkipLast) else { return nil }
+            return try? rgba.createCGImage(format: format)
+        }
+        guard let gray = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 8,
+                                              colorSpace: CGColorSpace(name: CGColorSpace.linearGray)!,
+                                              bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                                              renderingIntent: .defaultIntent),
+              var alpha = try? vImage_Buffer(width: image.width, height: image.height, bitsPerPixel: 8) else { return nil }
+        defer { alpha.free() }
+        guard vImageExtractChannel_ARGB8888(&rgba, &alpha, 3, vImage_Flags()) == kvImageNoError else { return nil }
+        return try? alpha.createCGImage(format: gray)
     }
 
     func singleChannelImage(from cgImage: CGImage, channels: ColorMask) -> CGImage? {
@@ -1106,30 +1162,53 @@ public class GLTFRealityKitLoader {
     {
         guard let gltfMaterial = gltfMaterial else { return context.defaultMaterial }
 
+        let pbr = gltfMaterial.metallicRoughness
+        var factor = pbr?.baseColorFactor ?? simd_float4(repeating: 1)
+        let opacity = factor.w
+        let masked = gltfMaterial.alphaMode == .mask
+        let cutoff = gltfMaterial.alphaCutoff
+        let texture = pbr?.baseColorTexture
+        let source = texture?.texture
+        let image = source?.basisUSource ?? source?.webpSource ?? source?.source
+        // Compressed textures go directly to Metal, bypassing the CPU mask conversion.
+        let bakeMask = masked && image != nil && image?.inferMediaType() != GLTFMediaTypeKTX2
+        let color = texture.flatMap {
+            context.texture(for: $0, channels: bakeMask ? .mask(cutoff: cutoff, factor: opacity) : (masked ? .all : .rgb),
+                            semantic: .color)
+        }
+        if masked && color == nil {
+            factor.w = opacity >= cutoff ? 1 : 0
+        } else if !masked || bakeMask {
+            factor.w = 1
+        }
+        let tint = platformColor(for: factor)
+        var blending = PhysicallyBasedMaterial.Blending.opaque
+        if gltfMaterial.alphaMode == .blend {
+            let alpha = texture.flatMap { context.texture(for: $0, channels: .alpha, semantic: .scalar) }
+            blending = .transparent(opacity: .init(scale: opacity, texture: alpha))
+        }
+        let threshold = masked ? cutoff : nil
+
         if gltfMaterial.isUnlit {
             var material = UnlitMaterial()
-            if let metallicRoughness = gltfMaterial.metallicRoughness {
-                material.color.tint = platformColor(for: metallicRoughness.baseColorFactor)
-                if let baseColorTexture = metallicRoughness.baseColorTexture {
-                    material.color.texture = context.texture(for: baseColorTexture, channels: .all, semantic: .color)
-                }
-            }
-            if gltfMaterial.alphaMode == .mask {
-                material.opacityThreshold = gltfMaterial.alphaCutoff
-            } else if gltfMaterial.alphaMode == .blend {
-                // TODO: Convert base color alpha channel into opacity map?
-                material.blending = .transparent(opacity: 1.0)
-            }
+            material.color.tint = tint
+            material.color.texture = color
+            material.blending = blending
+            material.opacityThreshold = threshold
             return material
         } else {
             var material = PhysicallyBasedMaterial()
-            if let metallicRoughness = gltfMaterial.metallicRoughness {
-                material.baseColor.tint = platformColor(for: metallicRoughness.baseColorFactor)
-                if let baseColorTexture = metallicRoughness.baseColorTexture {
-                    material.baseColor.texture = context.texture(for: baseColorTexture,
-                                                                 channels: .all,
-                                                                 semantic: .color)
-                }
+            material.baseColor.tint = tint
+            material.baseColor.texture = color
+            // RealityKit can reflect light even at zero opacity. glTF BLEND
+            // applies coverage to the entire shaded result, including highlights.
+            if case .transparent(let coverage) = blending {
+                material.specular.texture = coverage.texture
+                material.specular.scale *= coverage.scale
+            }
+            material.blending = blending
+            material.opacityThreshold = threshold
+            if let metallicRoughness = pbr {
                 material.roughness.scale = metallicRoughness.roughnessFactor
                 material.metallic.scale = metallicRoughness.metallicFactor
                 if let metallicRoughnessTexture = metallicRoughness.metallicRoughnessTexture {
@@ -1166,12 +1245,6 @@ public class GLTFRealityKitLoader {
                                                                           channels: .green,
                                                                           semantic: .raw)
                 }
-            }
-            if gltfMaterial.alphaMode == .mask {
-                material.opacityThreshold = gltfMaterial.alphaCutoff
-            } else if gltfMaterial.alphaMode == .blend {
-                // TODO: Convert base color alpha channel into opacity map?
-                material.blending = .transparent(opacity: 1.0)
             }
             material.faceCulling = gltfMaterial.isDoubleSided ? .none : .back
 
