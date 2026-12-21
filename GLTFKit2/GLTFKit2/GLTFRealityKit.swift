@@ -89,28 +89,18 @@ func packedFloat3Array(for accessor: GLTFAccessor) -> [SIMD3<Float>]? {
     if (accessor.dimension != .vector3 && accessor.dimension != .vector4) {
         return nil
     }
-    if accessor.componentType != .float {
-        print("[GLTFKit2] Unsupported component type for conversion to packed float3 array: \(accessor.componentType). Please file an issue if you see this message.")
+    switch accessor.componentType {
+    case .float, .unsignedByte, .unsignedShort, .byte, .short:
+        break
+    default:
         return nil
     }
-
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data else { return nil }
-
-    let vertexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let elementStride = (bufferView.stride != 0) ? bufferView.stride : packedStride(for: accessor)
-    let vectors = [SIMD3<Float>](unsafeUninitializedCapacity: vertexCount) { buffer, initializedCount in
-        bufferData.withUnsafeBytes { rawPtr in
-            guard let basePtr = rawPtr.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
-            for v in 0..<vertexCount {
-                let elementPtr = basePtr.advanced(by: elementStride * v).bindMemory(to: Float.self, capacity: 3)
-                buffer[v] = SIMD3(elementPtr[0], elementPtr[1], elementPtr[2])
-            }
-            initializedCount = vertexCount
-        }
+    let data = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
+    guard data.count == accessor.count * MemoryLayout<Float>.stride * 3 else { return nil }
+    typealias PackedFloat3 = (Float, Float, Float)
+    return data.withUnsafeBytes { bytes in
+        bytes.bindMemory(to: PackedFloat3.self).map { SIMD3<Float>($0.0, $0.1, $0.2) }
     }
-    return vectors
 }
 
 func packedQuatfArray(for accessor: GLTFAccessor) -> [simd_quatf]? {
