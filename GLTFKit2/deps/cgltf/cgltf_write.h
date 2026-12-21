@@ -245,6 +245,25 @@ static void cgltf_write_strprop(cgltf_write_context* context, const char* label,
 	}
 }
 
+// Unlike ordinary cgltf strings, URIs have already been JSON-decoded.
+static void cgltf_write_uri(cgltf_write_context* context, const char* uri)
+{
+	if (!uri) return;
+	cgltf_write_indent(context);
+	CGLTF_SPRINTF("\"uri\": \"");
+	const char* start = uri;
+	for (const char* p = uri; *p; ++p)
+	{
+		if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20)
+		{
+			CGLTF_SPRINTF("%.*s\\u%04x", (int)(p - start), start, (unsigned int)(unsigned char)*p);
+			start = p + 1;
+		}
+	}
+	CGLTF_SPRINTF("%s\"", start);
+	context->needs_comma = 1;
+}
+
 static void cgltf_write_extras(cgltf_write_context* context, const cgltf_extras* extras)
 {
 	if (extras->data)
@@ -614,7 +633,7 @@ static void cgltf_write_buffer(cgltf_write_context* context, const cgltf_buffer*
 {
 	cgltf_write_line(context, "{");
 	cgltf_write_strprop(context, "name", buffer->name);
-	cgltf_write_strprop(context, "uri", buffer->uri);
+	cgltf_write_uri(context, buffer->uri);
 	cgltf_write_sizeprop(context, "byteLength", buffer->size, (cgltf_size)-1);
 	cgltf_write_extras(context, &buffer->extras);
 	cgltf_write_line(context, "}");
@@ -886,7 +905,7 @@ static void cgltf_write_image(cgltf_write_context* context, const cgltf_image* i
 {
 	cgltf_write_line(context, "{");
 	cgltf_write_strprop(context, "name", image->name);
-	cgltf_write_strprop(context, "uri", image->uri);
+	cgltf_write_uri(context, image->uri);
 	CGLTF_WRITE_IDXPROP("bufferView", image->buffer_view, context->data->buffer_views);
 	cgltf_write_strprop(context, "mimeType", image->mime_type);
 	cgltf_write_extras(context, &image->extras);

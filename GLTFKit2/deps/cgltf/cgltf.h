@@ -277,7 +277,7 @@ typedef struct cgltf_buffer
 {
 	char* name;
 	cgltf_size size;
-	char* uri;
+	char* uri; /* JSON-decoded, still percent-encoded */
 	void* data; /* loaded by cgltf_load_buffers */
 	cgltf_data_free_method data_free_method;
 	cgltf_extras extras;
@@ -372,7 +372,7 @@ typedef struct cgltf_attribute
 typedef struct cgltf_image
 {
 	char* name;
-	char* uri;
+	char* uri; /* JSON-decoded, still percent-encoded */
 	cgltf_buffer_view* buffer_view;
 	char* mime_type;
 	cgltf_extras extras;
@@ -1448,14 +1448,34 @@ cgltf_size cgltf_decode_string(char* string)
 		case 't':  *write++ = '\t'; break;
 		case 'u':
 		{
-			// UCS-2 codepoint \uXXXX to UTF-8
+			// JSON \uXXXX escapes encode UTF-16 code units.
 			int character = 0;
 			for (cgltf_size i = 0; i < 4; ++i)
 			{
 				character = (character << 4) + cgltf_unhex(*read++);
 			}
 
-			if (character <= 0x7F)
+			if (character >= 0xD800 && character <= 0xDBFF && read[0] == '\\' && read[1] == 'u')
+			{
+				int low = 0;
+				for (cgltf_size i = 2; i < 6; ++i)
+					low = (low << 4) + cgltf_unhex(read[i]);
+				if (low >= 0xDC00 && low <= 0xDFFF)
+				{
+					character = 0x10000 + ((character - 0xD800) << 10) + (low - 0xDC00);
+					read += 6;
+				}
+			}
+			if (character >= 0xD800 && character <= 0xDFFF) character = 0xFFFD;
+
+			if (character > 0xFFFF)
+			{
+				*write++ = 0xF0 | (character >> 18);
+				*write++ = 0x80 | ((character >> 12) & 0x3F);
+				*write++ = 0x80 | ((character >> 6) & 0x3F);
+				*write++ = 0x80 | (character & 0x3F);
+			}
+			else if (character <= 0x7F)
 			{
 				*write++ = character & 0xFF;
 			}
@@ -2987,6 +3007,18 @@ static int cgltf_parse_json_string(cgltf_options* options, jsmntok_t const* toke
 	result[size] = 0;
 	*out_string = result;
 	return i + 1;
+}
+
+// URI consumers need the actual string before classifying data URLs and decoding
+// Base64. Leave percent escapes intact until resolving a URI to a file path.
+static int cgltf_parse_json_uri(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, char** uri)
+{
+	int next = cgltf_parse_json_string(options, tokens, i, json_chunk, uri);
+	if (next < 0) return next;
+
+	cgltf_size length = cgltf_decode_string(*uri);
+	if (memchr(*uri, 0, length)) return CGLTF_ERROR_JSON;
+	return next;
 }
 
 static int cgltf_parse_json_array(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, size_t element_size, void** out_array, cgltf_size* out_size)
@@ -4707,7 +4739,7 @@ static int cgltf_parse_json_image(cgltf_options* options, jsmntok_t const* token
 
 		if (cgltf_json_strcmp(tokens + i, json_chunk, "uri") == 0)
 		{
-			i = cgltf_parse_json_string(options, tokens, i + 1, json_chunk, &out_image->uri);
+			i = cgltf_parse_json_uri(options, tokens, i + 1, json_chunk, &out_image->uri);
 		}
 		else if (cgltf_json_strcmp(tokens+i, json_chunk, "bufferView") == 0)
 		{
@@ -5528,7 +5560,7 @@ static int cgltf_parse_json_buffer(cgltf_options* options, jsmntok_t const* toke
 		}
 		else if (cgltf_json_strcmp(tokens+i, json_chunk, "uri") == 0)
 		{
-			i = cgltf_parse_json_string(options, tokens, i + 1, json_chunk, &out_buffer->uri);
+			i = cgltf_parse_json_uri(options, tokens, i + 1, json_chunk, &out_buffer->uri);
 		}
 		else if (cgltf_json_strcmp(tokens + i, json_chunk, "extras") == 0)
 		{
@@ -6430,6 +6462,10 @@ static int cgltf_parse_json_animation_channel(cgltf_options* options, jsmntok_t 
 					else if (cgltf_json_strcmp(tokens+i, json_chunk, "weights") == 0)
 					{
 						out_channel->target_path = cgltf_animation_path_type_weights;
+					}
+					else if (cgltf_json_strcmp(tokens+i, json_chunk, "visible") == 0)
+					{
+						out_channel->target_path = cgltf_animation_path_type_visible;
 					}
 					else if (cgltf_json_strcmp(tokens+i, json_chunk, "pointer") == 0)
 					{
