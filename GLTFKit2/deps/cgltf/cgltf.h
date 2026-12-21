@@ -229,6 +229,7 @@ typedef enum cgltf_animation_path_type {
 	cgltf_animation_path_type_scale,
 	cgltf_animation_path_type_weights,
 	cgltf_animation_path_type_pointer,
+	cgltf_animation_path_type_visible,
 	cgltf_animation_path_type_max_enum
 } cgltf_animation_path_type;
 
@@ -1718,6 +1719,27 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 					if (!cgltf_valid_attribute_component(&target->attributes[m], 1, quantized))
 						return cgltf_result_invalid_gltf;
 				}
+			}
+		}
+	}
+
+	for (cgltf_size i = 0; i < data->animations_count; ++i)
+	{
+		const cgltf_animation* animation = &data->animations[i];
+		for (cgltf_size j = 0; j < animation->channels_count; ++j)
+		{
+			const cgltf_animation_channel* channel = &animation->channels[j];
+			if (channel->target_path != cgltf_animation_path_type_visible || !channel->target_node)
+				continue;
+
+			const cgltf_animation_sampler* sampler = channel->sampler;
+			if (!data->asset.uses_core_2_1 || sampler->interpolation != cgltf_interpolation_type_step ||
+				sampler->input->type != cgltf_type_scalar || sampler->input->component_type != cgltf_component_type_r_32f ||
+				sampler->input->normalized || !sampler->input->count || sampler->input->count != sampler->output->count ||
+				sampler->output->type != cgltf_type_scalar || sampler->output->component_type != cgltf_component_type_r_8u ||
+				sampler->output->normalized)
+			{
+				return cgltf_result_invalid_gltf;
 			}
 		}
 	}

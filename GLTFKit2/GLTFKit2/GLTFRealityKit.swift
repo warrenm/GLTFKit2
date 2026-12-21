@@ -741,7 +741,9 @@ public class GLTFRealityKitLoader {
 
         if #available(macOS 14.0, iOS 17.0, visionOS 2.0, *) {
             for animation in asset?.animations ?? [] {
-                guard animation.channels.contains(where: { $0.target.node != nil }) else { continue }
+                guard animation.channels.contains(where: {
+                    $0.target.node != nil && $0.target.path != GLTFAnimationPath.visible.rawValue
+                }) else { continue }
                 let rkAnimation = try? convert(animation: animation)
                 rkAnimation?.store(in: rootEntity)
             }

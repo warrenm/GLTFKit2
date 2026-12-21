@@ -135,6 +135,7 @@ Below is a checklist of glTF features and their current level of support.
 - [x] Rotation animations
 - [x] Scale animations
 - [x] Morph target weight animations
+- [x] Visibility animations (draft glTF 2.1)
 - [x] Linear interpolation
 - [x] Discrete animations
 - [x] Cubic spline interpolation

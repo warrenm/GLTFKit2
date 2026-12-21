@@ -60,6 +60,8 @@ extern GLTFAnimationPath const GLTFAnimationPathRotation;
 extern GLTFAnimationPath const GLTFAnimationPathScale;
 extern GLTFAnimationPath const GLTFAnimationPathWeights;
 extern GLTFAnimationPath const GLTFAnimationPathPointer;
+/// glTF 2.1 STEP channel with unsigned byte samples. Nonzero values mean visible.
+extern GLTFAnimationPath const GLTFAnimationPathVisible;
 
 typedef NSString *GLTFGaussianSplattingKernel NS_TYPED_EXTENSIBLE_ENUM;
 extern GLTFGaussianSplattingKernel const GLTFGaussianSplattingKernelEllipse;

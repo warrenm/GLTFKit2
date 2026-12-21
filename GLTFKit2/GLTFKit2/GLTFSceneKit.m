@@ -432,14 +432,15 @@ static SCNGeometrySource *GLTFSCNGeometrySourceForAccessor(GLTFAccessor *accesso
                                           dataStride:elementSize];
 }
 
-// A transform has one vector track. Morph weights have one scalar track per target.
+// Transforms use one vector track, visibility one scalar, and weights one scalar per target.
 static NSArray<NSArray *> *GLTFSCNSampleChannel(GLTFAnimationChannel *channel, NSMutableArray<NSNumber *> *keyTimes) {
     GLTFAnimationSampler *sampler = channel.sampler;
+    BOOL visibility = [channel.target.path isEqualToString:GLTFAnimationPathVisible];
     BOOL weights = [channel.target.path isEqualToString:GLTFAnimationPathWeights];
     BOOL rotation = [channel.target.path isEqualToString:GLTFAnimationPathRotation];
     BOOL cubic = sampler.interpolationMode == GLTFInterpolationModeCubic;
     NSUInteger trackCount = weights ? channel.target.node.mesh.primitives.firstObject.targets.count : 1;
-    NSUInteger width = weights ? trackCount : (rotation ? 4 : 3);
+    NSUInteger width = (weights || visibility) ? trackCount : (rotation ? 4 : 3);
     NSUInteger keyCount = sampler.input.count;
     NSUInteger stride = width * (cubic ? 3 : 1);
     if (trackCount == 0 || keyCount == 0) {
@@ -486,6 +487,11 @@ static NSArray<NSArray *> *GLTFSCNSampleChannel(GLTFAnimationChannel *channel, N
                 } else {
                     vector[i] = x;
                 }
+            }
+            if (visibility) {
+                // SceneKit animates hidden, the inverse of glTF visibility.
+                [tracks[0] addObject:@(vector.x == 0)];
+                continue;
             }
             if (rotation) {
                 if (cubic) {
@@ -1169,6 +1175,9 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     BOOL reportNonZeroMinTimeAnimations = YES;
     NSMutableArray<GLTFSCNAnimation *> *animationPlayers = [NSMutableArray arrayWithCapacity:self.asset.animations.count];
     for (GLTFAnimation *animation in self.asset.animations) {
+        if (animation.channels.count == 0) {
+            continue;
+        }
         NSMutableArray *caChannels = [NSMutableArray array];
         float minChannelTime = FLT_MAX, maxChannelTime = 0.0f;
         for (GLTFAnimationChannel *channel in animation.channels) {
@@ -1220,6 +1229,8 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
                         addTrack(keyPath, tracks[t]);
                     }
                 }
+            } else if ([path isEqualToString:GLTFAnimationPathVisible]) {
+                addTrack([NSString stringWithFormat:@"/%@.hidden", node.name], tracks.firstObject);
             } else if ([path isEqualToString:GLTFAnimationPathTranslation]) {
                 addTrack([NSString stringWithFormat:@"/%@.position", node.name], tracks.firstObject);
             } else if ([path isEqualToString:GLTFAnimationPathRotation]) {
