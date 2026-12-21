@@ -40,6 +40,8 @@ if (result == cgltf_result_success)
 ```
 
 Note that cgltf does not load the contents of extra files such as buffers or images into memory by default. You'll need to read these files yourself using URIs from `data.buffers[]` or `data.images[]` respectively.
+The parser removes JSON escapes from buffer and image URIs. Percent escapes remain intact until file lookup. Do not call `cgltf_decode_string` again on these fields.
+
 For buffer data, you can alternatively call `cgltf_load_buffers`, which will use `FILE*` APIs to open and read buffer files. This automatically decodes base64 data URIs in buffers. For data URIs in images, you will need to use `cgltf_load_buffer_base64`.
 
 **For more in-depth documentation and a description of the public interface refer to the top of the `cgltf.h` file.**

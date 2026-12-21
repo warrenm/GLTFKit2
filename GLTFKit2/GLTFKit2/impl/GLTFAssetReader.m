@@ -698,11 +698,12 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
             image = [[GLTFImage alloc] initWithBufferView:bufferView mimeType:mime];
         } else {
             assert(img->uri);
-            if (strncmp(img->uri, "data:", 5) == 0) {
-                image = [[GLTFImage alloc] initWithURI:[NSURL URLWithString:[NSString stringWithUTF8String:img->uri]]];
+            NSString *uri = [NSString stringWithUTF8String:img->uri];
+            if ([uri hasPrefix:@"data:"]) {
+                image = [[GLTFImage alloc] initWithURI:[NSURL URLWithString:uri]];
             } else {
                 NSURL *baseURI = [self.asset.url URLByDeletingLastPathComponent];
-                NSURL *imageURI = [baseURI URLByAppendingPathComponent:GLTFURLDecodeString(GLTFUnescapeJSONString(img->uri))];
+                NSURL *imageURI = [baseURI URLByAppendingPathComponent:GLTFURLDecodeString(uri)];
                 image = [[GLTFImage alloc] initWithURI:imageURI];
             }
         }
