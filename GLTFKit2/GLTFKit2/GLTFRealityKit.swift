@@ -385,6 +385,7 @@ class GLTFRealityKitResourceContext {
         case green
         case blue
         case rgb, alpha
+        case specular(weights: SIMD3<Float>, useAlpha: Bool)
         case mask(cutoff: Float, factor: Float)
         case all
 
@@ -400,7 +401,7 @@ class GLTFRealityKitResourceContext {
                 return MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .one)
             case .alpha:
                 return MTLTextureSwizzleChannels(red: .alpha, green: .alpha, blue: .alpha, alpha: .one)
-            case .all, .mask:
+            case .all, .mask, .specular:
                 return MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .alpha)
             }
         }
@@ -505,8 +506,8 @@ class GLTFRealityKitResourceContext {
                                           semantic: TextureResource.Semantic) -> TextureResource? {
         let sourceImage: CGImage
         switch channels {
-        case .rgb, .alpha, .mask:
-            guard let component = baseColorImage(from: image, channels: channels) else { return nil }
+        case .rgb, .alpha, .mask, .specular:
+            guard let component = materialImage(from: image, channels: channels) else { return nil }
             sourceImage = component
         default:
             #if os(visionOS)
@@ -538,7 +539,7 @@ class GLTFRealityKitResourceContext {
 
     // Decode straight RGBA before dropping alpha. Drawing into a premultiplied
     // context first would lose RGB at alpha zero and dim surviving mask texels.
-    private func baseColorImage(from image: CGImage, channels: ColorMask) -> CGImage? {
+    private func materialImage(from image: CGImage, channels: ColorMask) -> CGImage? {
         let hasAlpha = ![CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
         if !hasAlpha && channels == .rgb { return image }
         if !hasAlpha && channels == .alpha { return nil }
@@ -562,10 +563,30 @@ class GLTFRealityKitResourceContext {
                                               colorSpace: CGColorSpace(name: CGColorSpace.linearGray)!,
                                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
                                               renderingIntent: .defaultIntent),
-              var alpha = try? vImage_Buffer(width: image.width, height: image.height, bitsPerPixel: 8) else { return nil }
-        defer { alpha.free() }
-        guard vImageExtractChannel_ARGB8888(&rgba, &alpha, 3, vImage_Flags()) == kvImageNoError else { return nil }
-        return try? alpha.createCGImage(format: gray)
+              var scalar = try? vImage_Buffer(width: image.width, height: image.height, bitsPerPixel: 8) else { return nil }
+        defer { scalar.free() }
+        if case let .specular(weights, useAlpha) = channels {
+            // Decode sRGB before reducing the tinted reflection to linear luminance.
+            // The optional strength channel is already linear.
+            let table = (0...255).map { byte -> SIMD3<Float> in
+                let x = Float(byte) / 255
+                let linear = x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+                return weights * linear
+            }
+            for y in 0..<image.height {
+                let row = rgba.data.advanced(by: y * rgba.rowBytes).assumingMemoryBound(to: SIMD4<UInt8>.self)
+                let output = scalar.data.advanced(by: y * scalar.rowBytes).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<image.width {
+                    let pixel = row[x]
+                    let value = table[Int(pixel.x)].x + table[Int(pixel.y)].y + table[Int(pixel.z)].z
+                    let strength = useAlpha ? Float(pixel.w) : 255
+                    output[x] = UInt8(min(255, max(0, value * strength)).rounded())
+                }
+            }
+        } else {
+            guard vImageExtractChannel_ARGB8888(&rgba, &scalar, 3, vImage_Flags()) == kvImageNoError else { return nil }
+        }
+        return try? scalar.createCGImage(format: gray)
     }
 
     func singleChannelImage(from cgImage: CGImage, channels: ColorMask) -> CGImage? {
@@ -1234,6 +1255,32 @@ public class GLTFRealityKitLoader {
             if case .transparent(let coverage) = blending {
                 material.specular.texture = coverage.texture
                 material.specular.scale *= coverage.scale
+            }
+            if let specular = gltfMaterial.specular {
+                // RealityKit's notion of specular is scalar and does not allow for an independent specular tint,
+                // so we bake down while preserving what we can from glTF's specular/specularColor factors/textures.
+                let strength = specular.specularTexture
+                let tint = specular.specularColorTexture
+                let weights = specular.specularColorFactor * SIMD3<Float>(0.2126, 0.7152, 0.0722)
+                let scale = material.specular.scale * specular.specularFactor
+                material.specular.scale = min(1, scale * weights.sum())
+                if material.specular.texture == nil {
+                    let packed = strength.map { map in
+                        guard let tint else { return false }
+                        return map.texture === tint.texture && GLTFRealityKitUVSet(map) == GLTFRealityKitUVSet(tint)
+                    } ?? false
+                    if let tint,
+                       strength == nil || packed,
+                       tint.texture.basisUSource == nil,
+                       tint.texture.source?.inferMediaType() != GLTFMediaTypeKTX2,
+                       let map = makeTexture(for: tint, channels: .specular(weights: weights * scale, useAlpha: packed), semantic: .scalar)
+                    {
+                        material.specular.scale = 1
+                        material.specular.texture = map
+                    } else if let strength {
+                        material.specular.texture = makeTexture(for: strength, channels: .alpha, semantic: .scalar)
+                    }
+                }
             }
             material.blending = blending
             material.opacityThreshold = threshold
