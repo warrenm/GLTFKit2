@@ -68,7 +68,22 @@ func packedFloatArray(for accessor: GLTFAccessor) -> [Float]? {
     return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
 }
 
-func packedFloat2Array(for accessor: GLTFAccessor, flipVertically: Bool = false) -> [SIMD2<Float>]? {
+struct GLTFRealityKitUVSet: Equatable {
+    let source: Int
+    let matrix: simd_float4x4
+
+    init(_ params: GLTFTextureParams) {
+        let transform = params.transform
+        if let transform, transform.hasTexCoord {
+            source = Int(transform.texCoord)
+        } else {
+            source = params.texCoord
+        }
+        matrix = transform?.matrix ?? matrix_identity_float4x4
+    }
+}
+
+func packedFloat2Array(for accessor: GLTFAccessor, uvSet: GLTFRealityKitUVSet? = nil) -> [SIMD2<Float>]? {
     guard accessor.dimension == .vector2 else { return nil }
     switch accessor.componentType {
     case .float, .unsignedByte, .unsignedShort, .byte, .short:
@@ -78,9 +93,12 @@ func packedFloat2Array(for accessor: GLTFAccessor, flipVertically: Bool = false)
     }
     let data = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
     guard data.count == accessor.count * MemoryLayout<SIMD2<Float>>.stride else { return nil }
+    let matrix = uvSet?.matrix ?? matrix_identity_float4x4
     return data.withUnsafeBytes { bytes in
         bytes.bindMemory(to: SIMD2<Float>.self).map { uv in
-            flipVertically ? SIMD2(uv.x, 1 - uv.y) : uv
+            // KHR_texture_transform operates in glTF's top-left coordinate system.
+            let transformed = matrix * SIMD4(uv.x, uv.y, 0, 1)
+            return SIMD2(transformed.x, 1 - transformed.y)
         }
     }
 }
@@ -413,15 +431,7 @@ class GLTFRealityKitResourceContext {
         if let resource = textureResource(for:image, channels: channels, semantic: semantic) {
             let descriptor = MTLSamplerDescriptor(from: gltfTexture.sampler ?? GLTFTextureSampler())
             let sampler = MaterialParameters.Texture.Sampler(descriptor)
-            var texture = RealityKit.PhysicallyBasedMaterial.Texture(resource, sampler: sampler)
-            var index = gltfTextureParams.texCoord
-            if let transform = gltfTextureParams.transform, transform.hasTexCoord {
-                index = Int(transform.texCoord)
-            }
-            if index > 0 && Self.textureCoordinateSemantics.indices.contains(index) {
-                texture.uvIndex = index
-            }
-            return texture
+            return RealityKit.PhysicallyBasedMaterial.Texture(resource, sampler: sampler)
         }
         return nil
     }
@@ -647,6 +657,8 @@ public class GLTFRealityKitLoader {
 
 #if os(macOS)
     let colorSpace = NSColorSpace(cgColorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!)!
+#else
+    let colorSpace = CGColorSpace(name: CGColorSpace.linearSRGB)!
 #endif
     private let nameGenerator = UniqueNameGenerator()
 
@@ -873,10 +885,19 @@ public class GLTFRealityKitLoader {
         var primitiveMaterialIndex: Int = 0
         let blendShapeNames = gltfMesh.blendShapeNames
         let partsAndMaterials = try gltfMesh.primitives.compactMap { primitive -> PartMaterialPair? in
-            if let part = self.convert(primitive: primitive, materialIndex: primitiveMaterialIndex, 
-                                       skeletonID: skeletonID, blendShapeNames: blendShapeNames, context: context)
+            if var part = self.convert(primitive: primitive, materialIndex: primitiveMaterialIndex,
+                                       skeletonID: skeletonID, blendShapeNames: blendShapeNames)
             {
-                let material = try self.convert(material: primitive.material, context: context)
+                var uvSets: [GLTFRealityKitUVSet] = []
+                let material = try self.convert(material: primitive.material, context: context, uvSets: &uvSets)
+                for (index, semantic) in GLTFRealityKitResourceContext.textureCoordinateSemantics.enumerated() {
+                    let set = index < uvSets.count ? uvSets[index] : nil
+                    let source = set?.source ?? index
+                    if let attribute = primitive.attribute(forName: "TEXCOORD_\(source)"),
+                       let coords = packedFloat2Array(for: attribute.accessor, uvSet: set) {
+                        part[semantic] = MeshBuffers.TextureCoordinates(coords)
+                    }
+                }
                 primitiveMaterialIndex += 1
                 return (part, material)
             }
@@ -913,7 +934,7 @@ public class GLTFRealityKitLoader {
     }
 
     func convert(primitive gltfPrimitive: GLTFPrimitive, materialIndex: Int = 0, skeletonID: String? = nil,
-                 blendShapeNames: [String], context: GLTFRealityKitResourceContext) -> RealityKit.MeshResource.Part?
+                 blendShapeNames: [String]) -> RealityKit.MeshResource.Part?
     {
         if gltfPrimitive.primitiveType != .triangles {
             return nil
@@ -958,13 +979,6 @@ public class GLTFRealityKitLoader {
            let tangentArray = packedFloat3Array(for: tangentAttribute.accessor)
         {
             part[MeshBuffers.tangents] = MeshBuffers.Tangents(tangentArray)
-        }
-
-        for (index, semantic) in GLTFRealityKitResourceContext.textureCoordinateSemantics.enumerated() {
-            if let attribute = gltfPrimitive.attribute(forName: "TEXCOORD_\(index)"),
-               let coords = packedFloat2Array(for: attribute.accessor, flipVertically: true) {
-                part[semantic] = MeshBuffers.TextureCoordinates(coords)
-            }
         }
 
         #if compiler(>=6.0) || os(visionOS)
@@ -1158,9 +1172,24 @@ public class GLTFRealityKitLoader {
     #endif
 
     @MainActor func convert(material gltfMaterial: GLTFMaterial?,
-                            context: GLTFRealityKitResourceContext) throws -> any RealityKit.Material
+                            context: GLTFRealityKitResourceContext,
+                            uvSets: inout [GLTFRealityKitUVSet]) throws -> any RealityKit.Material
     {
         guard let gltfMaterial = gltfMaterial else { return context.defaultMaterial }
+
+        // Allocate UV buffers in material order so single-UV runtimes prefer base color.
+        func makeTexture(for params: GLTFTextureParams, channels: GLTFRealityKitResourceContext.ColorMask,
+                         semantic: TextureResource.Semantic) -> MaterialParameters.Texture? {
+            guard var texture = context.texture(for: params, channels: channels, semantic: semantic) else { return nil }
+            let set = GLTFRealityKitUVSet(params)
+            if let index = uvSets.firstIndex(of: set) {
+                texture.uvIndex = index
+            } else if uvSets.count < GLTFRealityKitResourceContext.textureCoordinateSemantics.count {
+                texture.uvIndex = uvSets.count
+                uvSets.append(set)
+            }
+            return texture
+        }
 
         let pbr = gltfMaterial.metallicRoughness
         var factor = pbr?.baseColorFactor ?? simd_float4(repeating: 1)
@@ -1173,7 +1202,7 @@ public class GLTFRealityKitLoader {
         // Compressed textures go directly to Metal, bypassing the CPU mask conversion.
         let bakeMask = masked && image != nil && image?.inferMediaType() != GLTFMediaTypeKTX2
         let color = texture.flatMap {
-            context.texture(for: $0, channels: bakeMask ? .mask(cutoff: cutoff, factor: opacity) : (masked ? .all : .rgb),
+            makeTexture(for: $0, channels: bakeMask ? .mask(cutoff: cutoff, factor: opacity) : (masked ? .all : .rgb),
                             semantic: .color)
         }
         if masked && color == nil {
@@ -1184,7 +1213,7 @@ public class GLTFRealityKitLoader {
         let tint = platformColor(for: factor)
         var blending = PhysicallyBasedMaterial.Blending.opaque
         if gltfMaterial.alphaMode == .blend {
-            let alpha = texture.flatMap { context.texture(for: $0, channels: .alpha, semantic: .scalar) }
+            let alpha = texture.flatMap { makeTexture(for: $0, channels: .alpha, semantic: .scalar) }
             blending = .transparent(opacity: .init(scale: opacity, texture: alpha))
         }
         let threshold = masked ? cutoff : nil
@@ -1212,43 +1241,50 @@ public class GLTFRealityKitLoader {
                 material.roughness.scale = metallicRoughness.roughnessFactor
                 material.metallic.scale = metallicRoughness.metallicFactor
                 if let metallicRoughnessTexture = metallicRoughness.metallicRoughnessTexture {
-                    material.roughness.texture = context.texture(for: metallicRoughnessTexture,
+                    material.roughness.texture = makeTexture(for: metallicRoughnessTexture,
                                                                  channels: .green,
                                                                  semantic: .scalar)
-                    material.metallic.texture = context.texture(for: metallicRoughnessTexture,
+                    material.metallic.texture = makeTexture(for: metallicRoughnessTexture,
                                                                 channels: .blue,
                                                                 semantic: .scalar)
                 }
             }
             if let normal = gltfMaterial.normalTexture {
-                material.normal.texture = context.texture(for: normal, channels: .all, semantic: .normal)
+                material.normal.texture = makeTexture(for: normal, channels: .all, semantic: .normal)
             }
             if let emissive = gltfMaterial.emissive {
                 material.emissiveIntensity = emissive.emissiveStrength
                 if let emissiveTexture = emissive.emissiveTexture {
-                    material.emissiveColor.texture = context.texture(for: emissiveTexture,
+                    material.emissiveColor.texture = makeTexture(for: emissiveTexture,
                                                                      channels: .all,
                                                                      semantic: .color)
                 }
             }
             if let occlusion = gltfMaterial.occlusionTexture {
-                material.ambientOcclusion.texture = context.texture(for: occlusion, channels: .red, semantic: .scalar)
+                material.ambientOcclusion.texture = makeTexture(for: occlusion, channels: .red, semantic: .scalar)
             }
             if let clearcoat = gltfMaterial.clearcoat {
                 material.clearcoat.scale = clearcoat.clearcoatFactor
                 if let clearcoatTexture = clearcoat.clearcoatTexture {
-                    material.clearcoat.texture = context.texture(for: clearcoatTexture, channels: .red, semantic: .raw)
+                    material.clearcoat.texture = makeTexture(for: clearcoatTexture, channels: .red, semantic: .raw)
                 }
                 material.clearcoatRoughness.scale = clearcoat.clearcoatRoughnessFactor
                 if let clearcoatRoughnessTexture = clearcoat.clearcoatRoughnessTexture {
-                    material.clearcoatRoughness.texture = context.texture(for: clearcoatRoughnessTexture,
+                    material.clearcoatRoughness.texture = makeTexture(for: clearcoatRoughnessTexture,
                                                                           channels: .green,
                                                                           semantic: .raw)
                 }
             }
+            if let sheen = gltfMaterial.sheen {
+                let factor = sheen.sheenColorFactor
+                let tint = platformColor(for: simd_make_float4(factor, 1))
+                // Alpha may contain sheen roughness, which RealityKit doesn't expose.
+                let texture = sheen.sheenColorTexture.flatMap {
+                    makeTexture(for: $0, channels: .rgb, semantic: .color)
+                }
+                material.sheen = .init(tint: tint, texture: texture)
+            }
             material.faceCulling = gltfMaterial.isDoubleSided ? .none : .back
-
-            // TODO: sheen
             return material
         }
     }
@@ -1463,8 +1499,8 @@ public class GLTFRealityKitLoader {
         return color
 #else
         let components = [CGFloat(vector.x), CGFloat(vector.y), CGFloat(vector.z), CGFloat(vector.w)]
-        // TODO: Use proper color space (linear sRGB)
-        let color = UIColor(red: components[0], green: components[1], blue: components[2], alpha: components[3])
+        let cgColor = CGColor(colorSpace: colorSpace, components: components)!
+        let color = UIColor(cgColor: cgColor)
         return color
 #endif
     }
