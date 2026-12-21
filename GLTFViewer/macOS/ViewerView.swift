@@ -10,16 +10,37 @@ struct ViewerView: View {
     @State private var directory: URL?
     @State private var choosingFolder = false
     @State private var failure: String?
-    @State private var camera: OrbitCamera?
+    @State private var orbit = OrbitCamera()
+    @State private var cameras: [SceneCamera] = []
+    @State private var selection: Int?
+
+    private var camera: OrbitCamera? {
+        playback != nil && selection == nil ? orbit : nil
+    }
 
     var body: some View {
         ZStack {
             if let playback {
-                SceneView(playback: playback, camera: camera)
+                SceneView(playback: playback, orbit: orbit, selected: selection.map { cameras[$0] })
+                    .id(ObjectIdentifier(playback))
                     .gesture(DragGesture().onChanged { camera?.drag($0.translation) }
                         .onEnded { _ in camera?.endDrag() }, including: camera == nil ? .subviews : .all)
                     .simultaneousGesture(MagnifyGesture().onChanged { camera?.zoom($0.magnification) }
                         .onEnded { _ in camera?.endZoom() }, including: camera == nil ? .subviews : .all)
+                    .overlay(alignment: .topTrailing) {
+                        if !cameras.isEmpty {
+                            Picker("Camera", selection: $selection) {
+                                Text("Orbit Camera").tag(Int?.none)
+                                ForEach(cameras.indices, id: \.self) { index in
+                                    Text(cameras[index].name).tag(Optional(index))
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 180)
+                            .padding()
+                        }
+                    }
                     .overlay(alignment: .bottom) {
                         if !playback.clips.isEmpty {
                             PlaybackControls(playback: playback)
@@ -66,7 +87,8 @@ struct ViewerView: View {
                 return
             }
             let root = GLTFRealityKitLoader.convert(scene: scene, asset: asset)
-            camera = selectCamera(in: root, scene: scene, asset: asset) ? nil : OrbitCamera()
+            selection = nil
+            cameras = SceneCamera.collect(in: root)
             playback = AnimationPlayback(root: root)
         } catch {
             failure = error.localizedDescription
@@ -76,46 +98,43 @@ struct ViewerView: View {
             }
         }
     }
+}
 
-    @MainActor private func selectCamera(in root: Entity, scene: GLTFScene, asset: GLTFAsset) -> Bool {
-        guard !asset.cameras.isEmpty else { return false }
-        var cameras = [GLTFCamera: Entity]()
+@MainActor
+private struct SceneCamera {
+    let entity: Entity
+    let name: String
+    let setActive: (Bool) -> Void
 
-        func collect(_ nodes: [GLTFNode], under parent: Entity) {
-            // The loader appends node children after any generated mesh or splat entities.
-            for (node, entity) in zip(nodes, parent.children.suffix(nodes.count)) {
-                if let camera = node.camera {
-                    if cameras[camera] == nil {
-                        cameras[camera] = entity
-                    }
-                    entity.components.remove(PerspectiveCameraComponent.self)
+    static func collect(in root: Entity) -> [SceneCamera] {
+        var cameras: [SceneCamera] = []
+
+        // Toggle only the projection component so animated nodes and their children stay live.
+        func capture<C: Component>(_ type: C.Type, on entity: Entity) {
+            guard let component = entity.components[type] else { return }
+            entity.components.remove(type)
+            let number = cameras.count + 1
+            let name = entity.name.isEmpty ? "Camera \(number)" : "\(number). \(entity.name)"
+            cameras.append(SceneCamera(entity: entity, name: name) { active in
+                if active {
+                    entity.components.set(component)
+                } else {
+                    entity.components.remove(type)
                 }
-                collect(node.childNodes, under: entity)
-            }
+            })
         }
-        collect(scene.nodes, under: root)
 
-        // Keep the camera on its original node so animation paths remain valid.
-        for camera in asset.cameras {
-            guard let entity = cameras[camera] else { continue }
-            if let perspective = camera.perspective {
-                entity.components.set(PerspectiveCameraComponent(near: camera.zNear, far: camera.zFar,
-                    fieldOfViewInDegrees: perspective.yFOV * 180 / .pi))
-                return true
-            }
+        func visit(_ entity: Entity) {
+            capture(PerspectiveCameraComponent.self, on: entity)
             #if compiler(>=6.0)
-            if #available(macOS 15, *), let projection = camera.orthographic {
-                var component = OrthographicCameraComponent()
-                component.near = camera.zNear
-                component.far = camera.zFar
-                component.scaleDirection = .vertical
-                component.scale = 2 * projection.yMag
-                entity.components.set(component)
-                return true
+            if #available(macOS 15, *) {
+                capture(OrthographicCameraComponent.self, on: entity)
             }
             #endif
+            for child in entity.children { visit(child) }
         }
-        return false
+        visit(root)
+        return cameras
     }
 }
 
@@ -177,39 +196,41 @@ private final class ModelARView: ARView {
 // ARView provides a RealityKit surface on macOS 14.
 private struct SceneView: NSViewRepresentable {
     let playback: AnimationPlayback
-    let camera: OrbitCamera?
+    let orbit: OrbitCamera
+    let selected: SceneCamera?
 
-    final class Coordinator {
+    @MainActor final class Coordinator {
+        let anchor = AnchorEntity(world: .zero)
+        let model = Entity()
+        var framing = Transform()
+        var active: SceneCamera?
         var updates: Cancellable?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> ARView {
+    func makeNSView(context: Context) -> ModelARView {
         let view = ModelARView(frame: .zero)
-        view.orbitCamera = camera
         view.environment.background = .color(NSColor(named: "BackgroundColor") ?? .windowBackgroundColor)
-        let anchor = AnchorEntity(world: .zero)
-        if let camera {
-            let model = Entity()
-            model.addChild(playback.root)
-            let bounds = model.visualBounds(relativeTo: model)
-            let radius = length(bounds.extents) / 2
-            if radius.isFinite && radius > 0 {
-                model.scale = SIMD3(repeating: 1 / radius)
-                model.position = -bounds.center / radius
-            }
-            anchor.addChild(model)
-            anchor.addChild(camera.entity)
-        } else {
-            anchor.addChild(playback.root)
+        let anchor = context.coordinator.anchor
+        let model = context.coordinator.model
+        model.addChild(playback.root)
+        let bounds = model.visualBounds(relativeTo: model)
+        let radius = length(bounds.extents) / 2
+        if radius.isFinite && radius > 0 {
+            context.coordinator.framing.scale = SIMD3(repeating: 1 / radius)
+            context.coordinator.framing.translation = -bounds.center / radius
         }
+        model.transform = context.coordinator.framing
+        anchor.addChild(model)
+        anchor.addChild(orbit.entity)
+        view.orbitCamera = orbit
         let light = DirectionalLight()
         light.light.intensity = 1800
         light.look(at: .zero, from: [1, 2, 2], relativeTo: nil)
         anchor.addChild(light)
         view.scene.addAnchor(anchor)
-        camera?.reset()
+        orbit.reset()
         if !playback.clips.isEmpty {
             playback.select(0, play: false)
             context.coordinator.updates = view.scene.subscribe(to: SceneEvents.Update.self) { [weak playback] event in
@@ -219,5 +240,21 @@ private struct SceneView: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: ARView, context: Context) {}
+    func updateNSView(_ view: ModelARView, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.active?.entity !== selected?.entity else { return }
+        coordinator.active?.setActive(false)
+        coordinator.active = selected
+        if let selected {
+            view.orbitCamera = nil
+            orbit.entity.removeFromParent()
+            // Scene cameras use the asset's original units for clipping and orthographic scale.
+            coordinator.model.transform = Transform()
+            selected.setActive(true)
+        } else {
+            coordinator.model.transform = coordinator.framing
+            coordinator.anchor.addChild(orbit.entity)
+            view.orbitCamera = orbit
+        }
+    }
 }

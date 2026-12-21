@@ -1221,13 +1221,32 @@ public class GLTFRealityKitLoader {
         return light
     }
 
-    func convert(camera: GLTFCamera) -> PerspectiveCameraComponent? {
-        if let perspectiveParams = camera.perspective {
-            let camera = PerspectiveCameraComponent(near: camera.zNear,
-                                                    far: camera.zFar,
-                                                    fieldOfViewInDegrees: GLTFDegFromRad(perspectiveParams.yFOV))
+    func convert(camera gltfCamera: GLTFCamera) -> Component? {
+        if let perspective = gltfCamera.perspective {
+            let camera = PerspectiveCameraComponent(near: gltfCamera.zNear,
+                                                    far: gltfCamera.zFar,
+                                                    fieldOfViewInDegrees: GLTFDegFromRad(perspective.yFOV))
             return camera
         }
+
+        #if compiler(>=6.0)
+        if #available(macOS 15, iOS 18, tvOS 26, visionOS 2, *) {
+            if let ortho = gltfCamera.orthographic {
+                var camera = OrthographicCameraComponent()
+                camera.near = gltfCamera.zNear
+                camera.far = gltfCamera.zFar
+                if ortho.xMag > ortho.yMag {
+                    camera.scaleDirection = .horizontal
+                    camera.scale = 2 * ortho.xMag
+                } else {
+                    camera.scaleDirection = .vertical
+                    camera.scale = 2 * ortho.yMag
+                }
+                return camera
+            }
+        }
+        #endif
+
         return nil
     }
 

@@ -125,7 +125,7 @@ Below is a checklist of glTF features and their current level of support.
 
 #### Cameras
 - [x] Perspective cameras
-- [ ] Orthographic cameras
+- [x] Orthographic cameras
 
 #### Morph Targets
 - [x] Morph targets
