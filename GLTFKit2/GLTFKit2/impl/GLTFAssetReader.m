@@ -84,6 +84,8 @@ static NSString *GLTFTargetPathForPath(cgltf_animation_path_type path) {
             return GLTFAnimationPathScale;
         case cgltf_animation_path_type_translation:
             return GLTFAnimationPathTranslation;
+        case cgltf_animation_path_type_visible:
+            return GLTFAnimationPathVisible;
         case cgltf_animation_path_type_pointer:
             return GLTFAnimationPathPointer;
         case cgltf_animation_path_type_weights:
@@ -1304,6 +1306,11 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         NSMutableArray<GLTFAnimationChannel *> *channels = [NSMutableArray arrayWithCapacity:a->channels_count];
         for (int j = 0; j < a->channels_count; ++j) {
             cgltf_animation_channel *c = a->channels + j;
+            // KHR_node_visibility overrides the core property, so animating it has no effect.
+            if (c->target_path == cgltf_animation_path_type_visible && c->target_node &&
+                c->target_node->has_node_visibility) {
+                continue;
+            }
             NSString *targetPath = GLTFTargetPathForPath(c->target_path);
             GLTFAnimationTarget *target = [[GLTFAnimationTarget alloc] initWithPath:targetPath];
             if (c->target_pointer) {

@@ -963,6 +963,8 @@ static const char* cgltf_write_str_path_type(cgltf_animation_path_type path_type
 		return "rotation";
 	case cgltf_animation_path_type_scale:
 		return "scale";
+	case cgltf_animation_path_type_visible:
+		return "visible";
 	case cgltf_animation_path_type_pointer:
 		return "pointer";
 	case cgltf_animation_path_type_weights:

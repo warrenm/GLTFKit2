@@ -137,6 +137,7 @@ All seven primitive types are supported by the glTF loader and the SceneKit and 
 - [x] Rotation animations
 - [x] Scale animations
 - [x] Morph target weight animations
+- [x] Visibility animations (draft glTF 2.1)
 - [x] Linear interpolation
 - [x] Discrete animations
 - [x] Cubic spline interpolation
