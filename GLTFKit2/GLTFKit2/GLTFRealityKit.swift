@@ -22,7 +22,7 @@ fileprivate enum GLTFGaussianSplattingAttribute: String {
 // minimum supported SDKs (macOS 12 Monterey, iOS 15, etc.), but we lack the
 // tools necessary to do so, so we fall back on compiler version.
 // https://forums.swift.org/t/do-we-need-something-like-if-available/40349/34
-#if compiler(>=5.6) || (compiler(>=6.3) && os(tvOS))
+#if compiler(>=5.6) || (compiler(>6.3) && os(tvOS))
 
 fileprivate func alignUp(_ value: Int, _ alignment: Int = 16) -> Int {
     return (value + alignment - 1) & ~(alignment - 1)
@@ -692,7 +692,7 @@ public class GLTFRealityKitLoader {
     private var skinBindings = [SkinBinding]()
 
     private func sceneMatrix(_ node: GLTFNode?) -> simd_float4x4 {
-        guard let node = node else { return matrix_identity_float4x4 }
+        guard let node else { return matrix_identity_float4x4 }
         return sceneMatrix(node.parent) * node.matrix
     }
 
@@ -1367,13 +1367,32 @@ public class GLTFRealityKitLoader {
         return light
     }
 
-    func convert(camera: GLTFCamera) -> PerspectiveCameraComponent? {
-        if let perspectiveParams = camera.perspective {
-            let camera = PerspectiveCameraComponent(near: camera.zNear,
-                                                    far: camera.zFar,
-                                                    fieldOfViewInDegrees: GLTFDegFromRad(perspectiveParams.yFOV))
+    func convert(camera gltfCamera: GLTFCamera) -> Component? {
+        if let perspective = gltfCamera.perspective {
+            let camera = PerspectiveCameraComponent(near: gltfCamera.zNear,
+                                                    far: gltfCamera.zFar,
+                                                    fieldOfViewInDegrees: GLTFDegFromRad(perspective.yFOV))
             return camera
         }
+
+        #if compiler(>=6.0)
+        if #available(macOS 15, iOS 18, tvOS 26, visionOS 2, *) {
+            if let ortho = gltfCamera.orthographic {
+                var camera = OrthographicCameraComponent()
+                camera.near = gltfCamera.zNear
+                camera.far = gltfCamera.zFar
+                if ortho.xMag > ortho.yMag {
+                    camera.scaleDirection = .horizontal
+                    camera.scale = 2 * ortho.xMag
+                } else {
+                    camera.scaleDirection = .vertical
+                    camera.scale = 2 * ortho.yMag
+                }
+                return camera
+            }
+        }
+        #endif
+
         return nil
     }
 
