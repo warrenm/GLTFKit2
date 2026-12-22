@@ -496,6 +496,7 @@ static void cgltf_write_asset(cgltf_write_context* context, const cgltf_asset* a
 	cgltf_write_strprop(context, "generator", asset->generator);
 	cgltf_write_strprop(context, "version", asset->version);
 	cgltf_write_strprop(context, "minVersion", asset->min_version);
+	CGLTF_WRITE_IDXPROP("thumbnail", asset->thumbnail, context->data->images);
 	cgltf_write_extras(context, &asset->extras);
 	cgltf_write_line(context, "}");
 }

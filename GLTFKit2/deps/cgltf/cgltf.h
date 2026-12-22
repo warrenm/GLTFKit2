@@ -796,6 +796,7 @@ typedef struct cgltf_asset {
 	char* generator;
 	char* version;
 	char* min_version;
+	cgltf_image* thumbnail;
 	cgltf_bool uses_core_2_1; /* Promoted features require an explicit minVersion. */
 	cgltf_extras extras;
 	cgltf_size extensions_count;
@@ -6783,6 +6784,7 @@ static int cgltf_parse_json_asset(cgltf_options* options, jsmntok_t const* token
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
 
+	const jsmntok_t* thumbnail = NULL;
 	int size = tokens[i].size;
 	++i;
 
@@ -6805,6 +6807,11 @@ static int cgltf_parse_json_asset(cgltf_options* options, jsmntok_t const* token
 		else if (cgltf_json_strcmp(tokens+i, json_chunk, "minVersion") == 0)
 		{
 			i = cgltf_parse_json_string(options, tokens, i + 1, json_chunk, &out_asset->min_version);
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "thumbnail") == 0)
+		{
+			thumbnail = tokens + i + 1;
+			i = cgltf_skip_json(tokens, i + 1);
 		}
 		else if (cgltf_json_strcmp(tokens + i, json_chunk, "extras") == 0)
 		{
@@ -6842,6 +6849,20 @@ static int cgltf_parse_json_asset(cgltf_options* options, jsmntok_t const* token
 		return CGLTF_ERROR_UNSUPPORTED_VERSION;
 	}
 	out_asset->uses_core_2_1 = minimum.minor >= 1;
+
+	// Optional metadata follows the authored version, independent of minVersion.
+	if (version.minor >= 1 && thumbnail)
+	{
+		CGLTF_CHECK_TOKTYPE(*thumbnail, JSMN_PRIMITIVE);
+		cgltf_size index = 0;
+		for (int j = (int)thumbnail->start; j < (int)thumbnail->end; ++j)
+		{
+			unsigned int digit = json_chunk[j] - '0';
+			if (digit > 9 || index > (SIZE_MAX - 1 - digit) / 10) return CGLTF_ERROR_JSON;
+			index = index * 10 + digit;
+		}
+		out_asset->thumbnail = CGLTF_PTRINDEX(cgltf_image, index);
+	}
 
 	return i;
 }
@@ -7243,6 +7264,8 @@ static int cgltf_fixup_pointers(cgltf_data* data)
 			data->accessors[i].stride = cgltf_calc_size(data->accessors[i].type, data->accessors[i].component_type);
 		}
 	}
+
+	CGLTF_PTRFIXUP(data->asset.thumbnail, data->images, data->images_count);
 
 	for (cgltf_size i = 0; i < data->textures_count; ++i)
 	{

@@ -99,6 +99,7 @@ Below is a checklist of glTF features and their current level of support.
 All seven primitive types are supported by the glTF loader and the SceneKit and Model I/O converters. The RealityKit mesh converter supports triangles, triangle strips, and triangle fans.
 
 #### Images
+- [x] Asset thumbnails (draft glTF 2.1)
 - [x] External image references (`image.uri`)
 - [x] Base-64 encoded images
 - [x] PNG
