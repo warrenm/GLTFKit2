@@ -1458,6 +1458,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     self.asset.accessors = [self convertAccessors];
     self.asset.samplers = [self convertTextureSamplers];
     self.asset.images = [self convertImages];
+    if (meta->thumbnail) {
+        self.asset.thumbnail = self.asset.images[cgltf_image_index(gltf, meta->thumbnail)];
+    }
     self.asset.textures = [self convertTextures];
     self.asset.materials = [self convertMaterials];
     self.asset.materialVariants = [self convertMaterialVariants];

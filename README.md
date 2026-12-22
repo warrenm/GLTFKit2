@@ -97,6 +97,7 @@ Below is a checklist of glTF features and their current level of support.
 - [ ] Triangle Fan
 
 #### Images
+- [x] Asset thumbnails (draft glTF 2.1)
 - [x] External image references (`image.uri`)
 - [x] Base-64 encoded images
 - [x] PNG

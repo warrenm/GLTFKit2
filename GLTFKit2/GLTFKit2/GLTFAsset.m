@@ -294,10 +294,6 @@ static NSString *_Nullable GLTFCreateUTIForMediaType(NSString *mediaType) {
     if ([mediaType isEqualToString:GLTFMediaTypeKTX2]) {
         return @"org.khronos.ktx2";
     }
-    // MIME lookup can return a dynamic identifier even when Image I/O supports WebP.
-    if ([mediaType isEqualToString:GLTFMediaTypeWebP]) {
-        return UTTypeWebP.identifier;
-    }
     UTType *_Nullable type = [UTType typeWithMIMEType:mediaType];
     return type.identifier;
 }

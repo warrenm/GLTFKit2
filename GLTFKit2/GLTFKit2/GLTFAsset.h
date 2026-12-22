@@ -170,6 +170,7 @@ GLTFKIT2_EXPORT
 @property (nonatomic, nullable) NSString *generator;
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, nullable, copy) NSString *minVersion;
+@property (nonatomic, nullable, strong) GLTFImage *thumbnail;
 @property (nonatomic, copy) NSArray<NSString *> *extensionsUsed;
 @property (nonatomic, copy) NSArray<NSString *> *extensionsRequired;
 @property (nonatomic, copy) NSDictionary<NSString *, id> *rootExtensions;
