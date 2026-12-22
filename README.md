@@ -83,6 +83,7 @@ Below is a checklist of glTF features and their current level of support.
 - [x] TEXCOORD_0
 - [x] TEXCOORD_1
 - [x] COLOR_0
+- [x] Non-sequential TEXCOORD_n and COLOR_n sets (draft glTF 2.1)
 - [x] JOINTS_0
 - [x] WEIGHTS_0
 

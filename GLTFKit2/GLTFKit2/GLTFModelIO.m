@@ -1,6 +1,7 @@
 
 #import "GLTFModelIO.h"
 #import "GLTFLogging.h"
+#import "GLTFVertexAttributes.h"
 
 @interface MDLTextureFilter (GLTFCopyingExtensions)
 - (id)GLTF_copy;
@@ -269,7 +270,13 @@ size_t GLTFMDLSizeForVertexFormat(MDLVertexFormat format) {
     return 0;
 }
 
-static NSString *GLTFMDLVertexAttributeNameForSemantic(NSString *name) {
+static NSUInteger GLTFMDLTextureChannel(GLTFTextureParams *params, NSArray<NSNumber *> *sets) {
+    NSInteger index = params.transform.hasTexCoord ? params.transform.texCoord : params.texCoord;
+    NSUInteger channel = [sets indexOfObject:@(index)];
+    return channel == NSNotFound ? 0 : channel;
+}
+
+static NSString *GLTFMDLVertexAttributeNameForSemantic(NSString *name, NSUInteger uvChannel) {
     if ([name isEqualToString:GLTFAttributeSemanticPosition]) {
         return MDLVertexAttributePosition;
     } else if ([name isEqualToString:GLTFAttributeSemanticNormal]) {
@@ -277,8 +284,9 @@ static NSString *GLTFMDLVertexAttributeNameForSemantic(NSString *name) {
     } else if ([name isEqualToString:GLTFAttributeSemanticTangent]) {
         return MDLVertexAttributeTangent;
     } else if ([name hasPrefix:@"TEXCOORD_"]) {
-        return MDLVertexAttributeTextureCoordinate;
-    } else if ([name hasPrefix:@"COLOR_"]) {
+        return uvChannel == 0 ? MDLVertexAttributeTextureCoordinate :
+            [MDLVertexAttributeTextureCoordinate stringByAppendingFormat:@"%lu", (unsigned long)uvChannel];
+    } else if ([name isEqualToString:GLTFAttributeSemanticColor0]) {
         return MDLVertexAttributeColor;
     } else if ([name hasPrefix:@"JOINTS_"]) {
         return MDLVertexAttributeJointIndices;
@@ -377,15 +385,20 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
         textureSamplersForTextureIdentifiers[texture.identifier] = mdlSampler;
     }
 
-    NSMutableDictionary <NSUUID *, MDLMaterial *> *materialsForIdentifiers = [NSMutableDictionary dictionary];
-    for (GLTFMaterial *material in asset.materials) {
+    NSMutableDictionary<NSArray *, MDLMaterial *> *materials = [NSMutableDictionary dictionary];
+    // Sharing a material is safe only when its texture channels map to the same sets.
+    MDLMaterial *(^materialForPrimitive)(GLTFMaterial *, NSArray<NSNumber *> *) =
+    ^MDLMaterial *(GLTFMaterial *material, NSArray<NSNumber *> *sets) {
+        if (!material) return nil;
+        NSArray *key = @[material.identifier, sets];
+        if (materials[key]) return materials[key];
         MDLPhysicallyPlausibleScatteringFunction *func = [MDLPhysicallyPlausibleScatteringFunction new];
         if (material.metallicRoughness.baseColorTexture) {
             MDLTextureSampler *baseColorSampler = [textureSamplersForTextureIdentifiers[material.metallicRoughness.baseColorTexture.texture.identifier] GLTF_copy];
             if (material.metallicRoughness.baseColorTexture.transform) {
                 baseColorSampler.transform = [[MDLTransform alloc] initWithMatrix:material.metallicRoughness.baseColorTexture.transform.matrix];
             }
-            baseColorSampler.mappingChannel = material.metallicRoughness.baseColorTexture.texCoord;
+            baseColorSampler.mappingChannel = GLTFMDLTextureChannel(material.metallicRoughness.baseColorTexture, sets);
             func.baseColor.textureSamplerValue = baseColorSampler;
         } else {
             func.baseColor.float4Value = material.metallicRoughness.baseColorFactor;
@@ -399,14 +412,14 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
             MDLTextureSampler *metallicSampler = [MDLTextureSampler new];
             metallicSampler.texture = metallicRoughnessSampler.texture;
             metallicSampler.hardwareFilter = metallicRoughnessSampler.hardwareFilter;
-            metallicSampler.mappingChannel = material.metallicRoughness.metallicRoughnessTexture.texCoord;
+            metallicSampler.mappingChannel = GLTFMDLTextureChannel(material.metallicRoughness.metallicRoughnessTexture, sets);
             metallicSampler.textureComponents = GLTFMDLColorMaskBlue;
             func.metallic.textureSamplerValue = metallicSampler;
             
             MDLTextureSampler *roughnessSampler = [MDLTextureSampler new];
             roughnessSampler.texture = metallicRoughnessSampler.texture;
             roughnessSampler.hardwareFilter = metallicRoughnessSampler.hardwareFilter;
-            roughnessSampler.mappingChannel = material.metallicRoughness.metallicRoughnessTexture.texCoord;
+            roughnessSampler.mappingChannel = GLTFMDLTextureChannel(material.metallicRoughness.metallicRoughnessTexture, sets);
             roughnessSampler.textureComponents = GLTFMDLColorMaskGreen;
             func.roughness.textureSamplerValue = roughnessSampler;
         } else {
@@ -418,7 +431,7 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
             if (material.normalTexture.transform) {
                 normalSampler.transform = [[MDLTransform alloc] initWithMatrix:material.normalTexture.transform.matrix];
             }
-            normalSampler.mappingChannel = material.normalTexture.texCoord;
+            normalSampler.mappingChannel = GLTFMDLTextureChannel(material.normalTexture, sets);
             func.normal.textureSamplerValue = normalSampler;
         }
         if (material.emissive.emissiveTexture) {
@@ -426,7 +439,7 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
             if (material.emissive.emissiveTexture.transform) {
                 emissiveSampler.transform = [[MDLTransform alloc] initWithMatrix:material.emissive.emissiveTexture.transform.matrix];
             }
-            emissiveSampler.mappingChannel = material.emissive.emissiveTexture.texCoord;
+            emissiveSampler.mappingChannel = GLTFMDLTextureChannel(material.emissive.emissiveTexture, sets);
             func.emission.textureSamplerValue = emissiveSampler;
         } else {
             func.emission.float3Value = material.emissive.emissiveFactor;
@@ -437,8 +450,9 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
 
         MDLMaterial *mdlMaterial = [[MDLMaterial alloc] initWithName:material.name scatteringFunction:func];
         mdlMaterial.materialFace = material.isDoubleSided ? MDLMaterialFaceDoubleSided : MDLMaterialFaceFront;
-        materialsForIdentifiers[material.identifier] = mdlMaterial;
-    }
+        materials[key] = mdlMaterial;
+        return mdlMaterial;
+    };
 
     NSMutableDictionary <NSUUID *, NSArray<MDLMesh *> *> *meshArraysForIdentifiers = [NSMutableDictionary dictionary];
     for (GLTFMesh *mesh in asset.meshes) {
@@ -453,7 +467,9 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
             assert(indexBufferView.stride == 0 || indexBufferView.stride == indexSize);
             NSData *indexData = GLTFPackedDataForAccessor(indexAccessor);
             id<MDLMeshBuffer> mdlIndexBuffer = [bufferAllocator newBufferWithData:indexData type:MDLMeshBufferTypeIndex];
-            MDLMaterial *material = materialsForIdentifiers[primitive.material.identifier];
+            NSArray<NSNumber *> *texCoordSets;
+            NSArray<GLTFAttribute *> *attributes = GLTFVertexAttributesForConversion(primitive, &texCoordSets);
+            MDLMaterial *material = materialForPrimitive(primitive.material, texCoordSets);
             MDLSubmesh *submesh = [[MDLSubmesh alloc] initWithName:primitive.name
                                                        indexBuffer:mdlIndexBuffer
                                                         indexCount:primitive.indices.count
@@ -465,21 +481,25 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
             int attrIndex = 0;
             int vertexCount = 0;
             NSMutableArray *vertexBuffers = [NSMutableArray arrayWithCapacity:primitive.attributes.count];
-            for (GLTFAttribute *attribute in primitive.attributes) {
+            NSUInteger uvChannel = 0;
+            for (GLTFAttribute *attribute in attributes) {
                 GLTFAccessor *attrAccessor = attribute.accessor;
                 MDLVertexFormat mdlFormat = GLTFMDLVertexFormatForAccessor(attrAccessor);
                 size_t formatSize = GLTFMDLSizeForVertexFormat(mdlFormat);
                 NSData *attrData = GLTFPackedDataForAccessor(attrAccessor);
+                vertexDescriptor.attributes[attrIndex].name = GLTFMDLVertexAttributeNameForSemantic(attribute.name, uvChannel);
                 if ([attribute.name hasPrefix:@"TEXCOORD_"]) {
+                    ++uvChannel;
                     // Model I/O expects UV coordinates to have a bottom-left origin
-                    attrData = GLTFPackedFloat2DataFlipVertical(attrData);
+                    attrData = GLTFPackedFloat2DataFlipVertical(GLTFTransformPackedDataToFloat(attrData, attrAccessor));
+                    mdlFormat = MDLVertexFormatFloat2;
+                    formatSize = sizeof(simd_float2);
                 }
                 id<MDLMeshBuffer> vertexBuffer = [bufferAllocator newBufferWithData:attrData type:MDLMeshBufferTypeVertex];
                 [vertexBuffers addObject:vertexBuffer];
                 vertexCount = (int)attrAccessor.count;
                 vertexDescriptor.attributes[attrIndex].bufferIndex = attrIndex;
                 vertexDescriptor.attributes[attrIndex].format = mdlFormat;
-                vertexDescriptor.attributes[attrIndex].name = GLTFMDLVertexAttributeNameForSemantic(attribute.name);
                 vertexDescriptor.attributes[attrIndex].offset = 0;
                 vertexDescriptor.layouts[attrIndex].stride = formatSize;
                 ++attrIndex;

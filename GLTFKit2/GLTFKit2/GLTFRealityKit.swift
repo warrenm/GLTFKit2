@@ -1210,6 +1210,9 @@ public class GLTFRealityKitLoader {
             } else if uvSets.count < GLTFRealityKitResourceContext.textureCoordinateSemantics.count {
                 texture.uvIndex = uvSets.count
                 uvSets.append(set)
+            } else {
+                // Falling back to channel zero would sample an unrelated UV set.
+                return nil
             }
             return texture
         }

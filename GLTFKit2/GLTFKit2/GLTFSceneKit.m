@@ -1,6 +1,7 @@
 
 #import "GLTFSceneKit.h"
 #import "GLTFLogging.h"
+#import "GLTFVertexAttributes.h"
 #import "GLTFWorkflowHelper.h"
 
 #import <SceneKit/ModelIO.h>
@@ -261,7 +262,7 @@ static NSString *GLTFSCNGeometrySourceSemanticForSemantic(NSString *name) {
         return SCNGeometrySourceSemanticTangent;
     } else if ([name hasPrefix:@"TEXCOORD_"]) {
         return SCNGeometrySourceSemanticTexcoord;
-    } else if ([name hasPrefix:@"COLOR_"]) {
+    } else if ([name isEqualToString:GLTFAttributeSemanticColor0]) {
         return SCNGeometrySourceSemanticColor;
     } else if ([name hasPrefix:@"JOINTS_"]) {
         return SCNGeometrySourceSemanticBoneIndices;
@@ -316,6 +317,23 @@ static void GLTFConfigureSCNMaterialProperty(SCNMaterialProperty *property, GLTF
             property.mappingChannel = textureParams.transform.texCoord;
         }
     }
+}
+
+static SCNMaterial *GLTFMaterialForTextureCoordinateSets(SCNMaterial *material, NSArray<NSNumber *> *sets) {
+    // A shared material can use different SceneKit channels on different primitives.
+    if (!material || sets.count == 0 || sets.lastObject.unsignedIntegerValue == sets.count - 1) {
+        return material;
+    }
+    SCNMaterial *mapped = [material copy];
+    for (SCNMaterialProperty *property in @[mapped.diffuse, mapped.metalness, mapped.roughness, mapped.normal,
+                                            mapped.emission, mapped.ambientOcclusion, mapped.clearCoat,
+                                            mapped.clearCoatRoughness, mapped.clearCoatNormal]) {
+        NSUInteger channel = [sets indexOfObject:@(property.mappingChannel)];
+        if (channel != NSNotFound) {
+            property.mappingChannel = channel;
+        }
+    }
+    return mapped;
 }
 
 static NSData *GLTFPackedUInt16DataFromPackedUInt8(UInt8 *bytes, size_t count) {
@@ -855,6 +873,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
         [materials addObject:scnMaterial];
     }
 
+    NSMutableDictionary<NSUUID *, NSArray<NSNumber *> *> *morphTexCoordSets = [NSMutableDictionary dictionary];
     NSMutableDictionary <NSUUID *, SCNGeometry *> *geometryForIdentifiers = [NSMutableDictionary dictionary];
     NSMutableDictionary <NSUUID *, SCNGeometryElement *> *geometryElementForIdentifiers = [NSMutableDictionary dictionary];
     for (GLTFMesh *mesh in self.asset.meshes) {
@@ -909,7 +928,17 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
             geometryElementForIdentifiers[primitive.identifier] = element;
 
             NSMutableArray *geometrySources = [NSMutableArray array];
-            for (GLTFAttribute *attribute in primitive.attributes) {
+            NSArray<NSNumber *> *texCoordSets;
+            NSArray<GLTFAttribute *> *attributes = GLTFVertexAttributesForConversion(primitive, &texCoordSets);
+            if (primitive.targets.count) {
+                morphTexCoordSets[primitive.identifier] = texCoordSets;
+            }
+            for (GLTFAttribute *attribute in attributes) {
+                // SceneKit only has a base-color input. Higher color sets have no
+                // defined rendering role and must not be substituted for COLOR_0.
+                if ([attribute.name hasPrefix:@"COLOR_"] && ![attribute.name isEqual:GLTFAttributeSemanticColor0]) {
+                    continue;
+                }
                 // TODO: Retopologize geometry source if geometry element's data is `nil`.
                 // For primitive types not supported by SceneKit (line loops, line strips, triangle
                 // fans), we retopologize the primitive's indices. However, if they aren't present,
@@ -936,7 +965,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
 
             SCNGeometry *geometry = [SCNGeometry geometryWithSources:geometrySources elements:@[element]];
             geometry.name = mesh.name;
-            geometry.firstMaterial = material ?: defaultMaterial;
+            geometry.firstMaterial = GLTFMaterialForTextureCoordinateSets(material, texCoordSets) ?: defaultMaterial;
             geometryForIdentifiers[primitive.identifier] = geometry;
         }
     }
@@ -1075,15 +1104,15 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
                     for (GLTFMorphTarget *target in primitive.targets) {
                         NSInteger targetAttributeCount = geometryNode.geometry.geometrySources.count;
                         NSMutableArray *targetSources = [NSMutableArray arrayWithCapacity:targetAttributeCount];
-                        int texCoordChannel = 0, colorChannel = 0;
+                        NSArray<NSNumber *> *sets = morphTexCoordSets[primitive.identifier];
+                        NSUInteger texCoordChannel = 0;
                         for (int j = 0; j < targetAttributeCount; ++j) {
                             SCNGeometrySource *baseSource = geometryNode.geometry.geometrySources[j];
                             NSString *sourceSemantic = baseSource.semantic;
                             int mappingChannel = 0;
                             if ([sourceSemantic isEqualToString:SCNGeometrySourceSemanticTexcoord]) {
-                                mappingChannel = texCoordChannel++;
-                            } else if ([sourceSemantic isEqualToString:SCNGeometrySourceSemanticColor]) {
-                                mappingChannel = colorChannel++;
+                                if (texCoordChannel >= sets.count) continue;
+                                mappingChannel = sets[texCoordChannel++].intValue;
                             }
                             NSString *targetAttributeName = GLTFAttributeNameForSCNGeometrySourceSemantic(sourceSemantic,
                                                                                                           mappingChannel);
