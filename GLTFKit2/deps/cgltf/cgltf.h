@@ -1674,7 +1674,33 @@ static cgltf_bool cgltf_valid_attribute_component(const cgltf_attribute* attribu
 	}
 }
 
-// Check promoted representations without loading buffers or opening external images.
+// Attribute keys are unique and unordered. For a consecutive set, the
+// number of keys equals the largest index plus one. Never allocate by index.
+static cgltf_bool cgltf_valid_attribute_sets(const cgltf_primitive* primitive, cgltf_bool core_2_1)
+{
+	cgltf_size counts[cgltf_attribute_type_max_enum] = {0};
+	cgltf_size spans[cgltf_attribute_type_max_enum] = {0};
+	for (cgltf_size i = 0; i < primitive->attributes_count; ++i)
+	{
+		const cgltf_attribute* attribute = &primitive->attributes[i];
+		cgltf_attribute_type type = attribute->type;
+		if (type < cgltf_attribute_type_texcoord || type > cgltf_attribute_type_weights) continue;
+		if (attribute->index < 0) return 0;
+		++counts[type];
+		cgltf_size end = (cgltf_size)attribute->index + 1;
+		if (spans[type] < end) spans[type] = end;
+	}
+
+	if (!core_2_1 && (counts[cgltf_attribute_type_texcoord] != spans[cgltf_attribute_type_texcoord] ||
+		counts[cgltf_attribute_type_color] != spans[cgltf_attribute_type_color]))
+		return 0;
+
+	return counts[cgltf_attribute_type_joints] == spans[cgltf_attribute_type_joints] &&
+		counts[cgltf_attribute_type_weights] == spans[cgltf_attribute_type_weights] &&
+		counts[cgltf_attribute_type_joints] == counts[cgltf_attribute_type_weights];
+}
+
+// Check version-dependent representations without loading buffers or opening external images.
 cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 {
 	cgltf_bool quantized = data->asset.uses_core_2_1;
@@ -1706,6 +1732,8 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 		for (cgltf_size j = 0; j < data->meshes[i].primitives_count; ++j)
 		{
 			const cgltf_primitive* primitive = &data->meshes[i].primitives[j];
+			if (!cgltf_valid_attribute_sets(primitive, data->asset.uses_core_2_1))
+				return cgltf_result_invalid_gltf;
 			for (cgltf_size k = 0; k < primitive->attributes_count; ++k)
 			{
 				if (!cgltf_valid_attribute_component(&primitive->attributes[k], 0, quantized))
@@ -1716,7 +1744,12 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 				const cgltf_morph_target* target = &primitive->targets[k];
 				for (cgltf_size m = 0; m < target->attributes_count; ++m)
 				{
-					if (!cgltf_valid_attribute_component(&target->attributes[m], 1, quantized))
+					const cgltf_attribute* delta = &target->attributes[m];
+					// Morph targets may omit sets, but every delta must have a base attribute.
+					if ((delta->type == cgltf_attribute_type_texcoord || delta->type == cgltf_attribute_type_color) &&
+						!cgltf_find_accessor(primitive, delta->type, delta->index))
+						return cgltf_result_invalid_gltf;
+					if (!cgltf_valid_attribute_component(delta, 1, quantized))
 						return cgltf_result_invalid_gltf;
 				}
 			}
@@ -3129,13 +3162,24 @@ static void cgltf_parse_attribute_type(const char* name, cgltf_attribute_type* o
 		*out_type = cgltf_attribute_type_invalid;
 	}
 
-	if (us && *out_type != cgltf_attribute_type_invalid)
+	if (*out_type >= cgltf_attribute_type_texcoord && *out_type <= cgltf_attribute_type_weights)
 	{
-		*out_index = CGLTF_ATOI(us + 1);
-		if (*out_index < 0)
+		// Only the four indexed semantics have a decimal suffix. Reject partial
+		// conversions and overflow rather than aliasing malformed names to set 0.
+		if (!us || !us[1] || (us[1] == '0' && us[2]))
 		{
-			*out_type = cgltf_attribute_type_invalid;
-			*out_index = 0;
+			*out_index = -1;
+			return;
+		}
+		*out_index = 0;
+		for (const char* digit = us + 1; *digit; ++digit)
+		{
+			if (*digit < '0' || *digit > '9' || digit - us > 9)
+			{
+				*out_index = -1;
+				return;
+			}
+			*out_index = *out_index * 10 + (*digit - '0');
 		}
 	}
 }
