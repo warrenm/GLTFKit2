@@ -185,6 +185,11 @@ typedef enum cgltf_component_type
 	cgltf_component_type_r_16u, /* UNSIGNED_SHORT */
 	cgltf_component_type_r_32u, /* UNSIGNED_INT */
 	cgltf_component_type_r_32f, /* FLOAT */
+	cgltf_component_type_r_32, /* INT */
+	cgltf_component_type_r_16f, /* HALF_FLOAT */
+	cgltf_component_type_r_64f, /* DOUBLE */
+	cgltf_component_type_r_64, /* INT64 */
+	cgltf_component_type_r_64u, /* UINT64 */
     cgltf_component_type_max_enum
 } cgltf_component_type;
 
@@ -1049,6 +1054,20 @@ static const uint32_t GlbMagicBinChunk = 0x004E4942;
 #define CGLTF_VALIDATE_ENABLE_ASSERTS 0
 #endif
 
+#ifndef CGLTF_HAS_FLOAT16
+#if defined(__FLT16_MAX__)
+    #define CGLTF_HAS_FLOAT16 1
+#elif defined(__clang__) && defined(__is_identifier)
+    #if !__is_identifier(_Float16)
+        #define CGLTF_HAS_FLOAT16 1
+    #else
+        #define CGLTF_HAS_FLOAT16 0
+    #endif
+#else
+    #define CGLTF_HAS_FLOAT16 0
+#endif
+#endif
+
 static void* cgltf_default_alloc(void* user, cgltf_size size)
 {
 	(void)user;
@@ -1651,12 +1670,22 @@ static cgltf_size cgltf_calc_index_bound(cgltf_buffer_view* buffer_view, cgltf_s
 #define CGLTF_ASSERT_IF(cond, result) if (cond) return result;
 #endif
 
+static cgltf_bool cgltf_is_2_1_component_type(cgltf_component_type type)
+{
+	return type == cgltf_component_type_r_32 ||
+		type == cgltf_component_type_r_16f ||
+		type == cgltf_component_type_r_64f ||
+		type == cgltf_component_type_r_64 ||
+		type == cgltf_component_type_r_64u;
+}
+
 static cgltf_bool cgltf_valid_attribute_component(const cgltf_attribute* attribute, cgltf_bool morph, cgltf_bool quantized)
 {
 	const cgltf_accessor* accessor = attribute->data;
 	if (!accessor) return 0;
 	cgltf_component_type type = accessor->component_type;
 	if (type == cgltf_component_type_r_32f) return 1;
+	if (attribute->type != cgltf_attribute_type_custom && cgltf_is_2_1_component_type(type)) return 0;
 
 	cgltf_bool signed_int = type == cgltf_component_type_r_8 || type == cgltf_component_type_r_16;
 	cgltf_bool unsigned_int = type == cgltf_component_type_r_8u || type == cgltf_component_type_r_16u;
@@ -1713,6 +1742,24 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 		}
 	}
 
+	for (cgltf_size i = 0; i < data->accessors_count; ++i)
+	{
+		const cgltf_accessor* accessor = &data->accessors[i];
+		if (!data->asset.uses_core_2_1 && cgltf_is_2_1_component_type(accessor->component_type))
+		{
+			return cgltf_result_invalid_gltf;
+		}
+		if (accessor->is_sparse && cgltf_is_2_1_component_type(accessor->sparse.indices_component_type))
+		{
+			return cgltf_result_invalid_gltf;
+		}
+		if (accessor->normalized && (accessor->component_type == cgltf_component_type_r_16f ||
+			accessor->component_type == cgltf_component_type_r_64f))
+		{
+			return cgltf_result_invalid_gltf;
+		}
+	}
+
 	if (!data->asset.uses_core_2_1)
 	{
 		for (cgltf_size i = 0; i < data->textures_count; ++i)
@@ -1734,6 +1781,8 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 		{
 			const cgltf_primitive* primitive = &data->meshes[i].primitives[j];
 			if (!cgltf_valid_attribute_sets(primitive, data->asset.uses_core_2_1))
+				return cgltf_result_invalid_gltf;
+			if (primitive->indices && cgltf_is_2_1_component_type(primitive->indices->component_type))
 				return cgltf_result_invalid_gltf;
 			for (cgltf_size k = 0; k < primitive->attributes_count; ++k)
 			{
@@ -2404,6 +2453,17 @@ void cgltf_node_transform_world(const cgltf_node* node, cgltf_float* out_matrix)
 	}
 }
 
+#if CGLTF_HAS_FLOAT16
+static float cgltf_half_to_float(uint16_t bits)
+{
+    _Float16 h;
+    memcpy(&h, &bits, sizeof(h));
+    return (float)h;
+}
+#else
+#error Compiler support for _Float16 is required.
+#endif
+
 static cgltf_ssize cgltf_component_read_integer(const void* in, cgltf_component_type component_type)
 {
 	switch (component_type)
@@ -2412,8 +2472,14 @@ static cgltf_ssize cgltf_component_read_integer(const void* in, cgltf_component_
 			return *((const int16_t*) in);
 		case cgltf_component_type_r_16u:
 			return *((const uint16_t*) in);
+		case cgltf_component_type_r_32:
+			return *((const int32_t*) in);
 		case cgltf_component_type_r_32u:
 			return *((const uint32_t*) in);
+		case cgltf_component_type_r_64:
+			return (cgltf_ssize)*((const int64_t*) in);
+		case cgltf_component_type_r_64u:
+			return (cgltf_ssize)*((const uint64_t*) in);
 		case cgltf_component_type_r_8:
 			return *((const int8_t*) in);
 		case cgltf_component_type_r_8u:
@@ -2444,12 +2510,20 @@ static cgltf_float cgltf_component_read_float(const void* in, cgltf_component_ty
 	{
 		return *((const float*) in);
 	}
+	if (component_type == cgltf_component_type_r_16f)
+	{
+		return cgltf_half_to_float(*((const uint16_t*) in));
+	}
+	if (component_type == cgltf_component_type_r_64f)
+	{
+		return (cgltf_float)*((const double*) in);
+	}
 
 	if (normalized)
 	{
 		switch (component_type)
 		{
-			// note: glTF spec doesn't currently define normalized conversions for 32-bit integers
+			// note: glTF spec doesn't currently define normalized conversions for 32-bit or 64-bit integers
 			case cgltf_component_type_r_16:
 				return *((const int16_t*) in) / (cgltf_float)32767;
 			case cgltf_component_type_r_16u:
@@ -2461,6 +2535,11 @@ static cgltf_float cgltf_component_read_float(const void* in, cgltf_component_ty
 			default:
 				return 0;
 		}
+	}
+
+	if (component_type == cgltf_component_type_r_64u)
+	{
+		return (cgltf_float)*((const uint64_t*) in);
 	}
 
 	return (cgltf_float)cgltf_component_read_integer(in, component_type);
@@ -2694,8 +2773,17 @@ static cgltf_uint cgltf_component_read_uint(const void* in, cgltf_component_type
 		case cgltf_component_type_r_16u:
 			return *((const uint16_t*) in);
 
+		case cgltf_component_type_r_32:
+			return (cgltf_uint)*((const int32_t*) in);
+
 		case cgltf_component_type_r_32u:
 			return *((const uint32_t*) in);
+
+		case cgltf_component_type_r_64:
+			return (cgltf_uint)*((const int64_t*) in);
+
+		case cgltf_component_type_r_64u:
+			return (cgltf_uint)*((const uint64_t*) in);
 
 		default:
 			return 0;
@@ -3836,10 +3924,20 @@ static cgltf_component_type cgltf_json_to_component_type(jsmntok_t const* tok, c
 		return cgltf_component_type_r_16;
 	case 5123:
 		return cgltf_component_type_r_16u;
+	case 5124:
+		return cgltf_component_type_r_32;
 	case 5125:
 		return cgltf_component_type_r_32u;
 	case 5126:
 		return cgltf_component_type_r_32f;
+	case 5130:
+		return cgltf_component_type_r_64f;
+	case 5131:
+		return cgltf_component_type_r_16f;
+	case 5134:
+		return cgltf_component_type_r_64;
+	case 5135:
+		return cgltf_component_type_r_64u;
 	default:
 		return cgltf_component_type_invalid;
 	}
@@ -6897,10 +6995,16 @@ cgltf_size cgltf_component_size(cgltf_component_type component_type) {
 		return 1;
 	case cgltf_component_type_r_16:
 	case cgltf_component_type_r_16u:
+	case cgltf_component_type_r_16f:
 		return 2;
+	case cgltf_component_type_r_32:
 	case cgltf_component_type_r_32u:
 	case cgltf_component_type_r_32f:
 		return 4;
+	case cgltf_component_type_r_64:
+	case cgltf_component_type_r_64u:
+	case cgltf_component_type_r_64f:
+		return 8;
 	case cgltf_component_type_invalid:
 	default:
 		return 0;

@@ -6,6 +6,7 @@
 #import "GLTFKTX2Support.h"
 
 #import <ImageIO/ImageIO.h>
+#import <Accelerate/Accelerate.h>
 
 #if TARGET_OS_IPHONE
 #import <MobileCoreServices/MobileCoreServices.h>
@@ -67,10 +68,16 @@ int GLTFBytesPerComponentForComponentType(GLTFComponentType type) {
             return sizeof(UInt8);
         case GLTFComponentTypeShort:
         case GLTFComponentTypeUnsignedShort:
+        case GLTFComponentTypeHalfFloat:
             return sizeof(UInt16);
+        case GLTFComponentTypeInt:
         case GLTFComponentTypeUnsignedInt:
         case GLTFComponentTypeFloat:
             return sizeof(UInt32);
+        case GLTFComponentTypeInt64:
+        case GLTFComponentTypeUnsignedInt64:
+        case GLTFComponentTypeDouble:
+            return sizeof(UInt64);
         default:
             break;
     }
@@ -196,7 +203,17 @@ NSData *GLTFTransformPackedDataToFloat(NSData *sourceData, GLTFAccessor *sourceA
     if ((sourceAccessor.componentType != GLTFComponentTypeByte) &&
         (sourceAccessor.componentType != GLTFComponentTypeUnsignedByte) &&
         (sourceAccessor.componentType != GLTFComponentTypeShort) &&
-        (sourceAccessor.componentType != GLTFComponentTypeUnsignedShort))
+        (sourceAccessor.componentType != GLTFComponentTypeUnsignedShort) &&
+        (sourceAccessor.componentType != GLTFComponentTypeHalfFloat) &&
+        (sourceAccessor.componentType != GLTFComponentTypeDouble))
+    {
+        GLTFLogWarning(@"[GLTFKit2] Failed to convert unsupported normalized data. Returning source data.");
+        return sourceData;
+    }
+
+    if (((sourceAccessor.componentType == GLTFComponentTypeHalfFloat) ||
+         (sourceAccessor.componentType == GLTFComponentTypeDouble)) &&
+        sourceAccessor.isNormalized)
     {
         GLTFLogWarning(@"[GLTFKit2] Failed to convert unsupported normalized data. Returning source data.");
         return sourceData;
@@ -267,6 +284,20 @@ NSData *GLTFTransformPackedDataToFloat(NSData *sourceData, GLTFAccessor *sourceA
                 for (size_t i = 0; i < elementCount; ++i) {
                     dstBase[i] = srcBase[i];
                 }
+            }
+            break;
+        }
+        case GLTFComponentTypeHalfFloat: {
+            const uint16_t *srcBase = sourceData.bytes;
+            vImage_Buffer src = { (void *)srcBase, 1, elementCount, elementCount * 2 };
+            vImage_Buffer dst = { (void *)dstBase, 1, elementCount, elementCount * 4 };
+            vImageConvert_Planar16FtoPlanarF(&src, &dst, kvImageNoFlags);
+            break;
+        }
+        case GLTFComponentTypeDouble: {
+            const double *srcBase = sourceData.bytes;
+            for (size_t i = 0; i < elementCount; ++i) {
+                dstBase[i] = (float)srcBase[i];
             }
             break;
         }

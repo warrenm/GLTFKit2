@@ -14,7 +14,12 @@ typedef NS_ENUM(NSInteger, GLTFComponentType) {
     GLTFComponentTypeShort,
     GLTFComponentTypeUnsignedShort,
     GLTFComponentTypeUnsignedInt,
-    GLTFComponentTypeFloat
+    GLTFComponentTypeFloat,
+    GLTFComponentTypeInt,
+    GLTFComponentTypeHalfFloat,
+    GLTFComponentTypeDouble,
+    GLTFComponentTypeInt64,
+    GLTFComponentTypeUnsignedInt64
 };
 
 typedef NS_ENUM(NSInteger, GLTFValueDimension) {

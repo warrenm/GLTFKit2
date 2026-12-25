@@ -386,8 +386,13 @@ static int cgltf_int_from_component_type(cgltf_component_type ctype)
 		case cgltf_component_type_r_8u: return 5121;
 		case cgltf_component_type_r_16: return 5122;
 		case cgltf_component_type_r_16u: return 5123;
+		case cgltf_component_type_r_32: return 5124;
 		case cgltf_component_type_r_32u: return 5125;
 		case cgltf_component_type_r_32f: return 5126;
+		case cgltf_component_type_r_64f: return 5130;
+		case cgltf_component_type_r_16f: return 5131;
+		case cgltf_component_type_r_64: return 5134;
+		case cgltf_component_type_r_64u: return 5135;
 		default: return 0;
 	}
 }

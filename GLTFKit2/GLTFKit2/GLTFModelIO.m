@@ -231,6 +231,19 @@ static MDLVertexFormat GLTFMDLVertexFormatForAccessor(GLTFAccessor *accessor) {
                 default: break;
             }
             break;
+        case GLTFComponentTypeInt:
+            switch (accessor.dimension) {
+                case GLTFValueDimensionScalar:
+                    return MDLVertexFormatInt;
+                case GLTFValueDimensionVector2:
+                    return MDLVertexFormatInt2;
+                case GLTFValueDimensionVector3:
+                    return MDLVertexFormatInt3;
+                case GLTFValueDimensionVector4:
+                    return MDLVertexFormatInt4;
+                default: break;
+            }
+            break;
         case GLTFComponentTypeUnsignedInt:
             switch (accessor.dimension) {
                 case GLTFValueDimensionScalar:
@@ -241,6 +254,19 @@ static MDLVertexFormat GLTFMDLVertexFormatForAccessor(GLTFAccessor *accessor) {
                     return MDLVertexFormatUInt3;
                 case GLTFValueDimensionVector4:
                     return MDLVertexFormatUInt4;
+                default: break;
+            }
+            break;
+        case GLTFComponentTypeHalfFloat:
+            switch (accessor.dimension) {
+                case GLTFValueDimensionScalar:
+                    return MDLVertexFormatHalf;
+                case GLTFValueDimensionVector2:
+                    return MDLVertexFormatHalf2;
+                case GLTFValueDimensionVector3:
+                    return MDLVertexFormatHalf3;
+                case GLTFValueDimensionVector4:
+                    return MDLVertexFormatHalf4;
                 default: break;
             }
             break;

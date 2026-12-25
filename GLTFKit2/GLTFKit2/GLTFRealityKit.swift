@@ -42,11 +42,17 @@ func packedStride(for accessor: GLTFAccessor) -> Int {
     case .unsignedByte:
         size = 1
     case .short: fallthrough
-    case .unsignedShort:
+    case .unsignedShort: fallthrough
+    case .halfFloat:
         size = 2
+    case .int: fallthrough
     case .unsignedInt: fallthrough
     case .float:
         size = 4
+    case .int64: fallthrough
+    case .unsignedInt64: fallthrough
+    case .double:
+        size = 8
     default:
         break
     }
