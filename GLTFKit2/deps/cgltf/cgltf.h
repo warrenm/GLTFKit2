@@ -796,6 +796,15 @@ typedef struct cgltf_material_variant
 	cgltf_extras extras;
 } cgltf_material_variant;
 
+typedef struct cgltf_unique_id
+{
+	char* key;
+	char* pointer;
+	cgltf_extras extras;
+	cgltf_size extensions_count;
+	cgltf_extension* extensions;
+} cgltf_unique_id;
+
 typedef struct cgltf_asset {
 	char* copyright;
 	char* generator;
@@ -862,6 +871,9 @@ typedef struct cgltf_data
 
 	cgltf_material_variant* variants;
 	cgltf_size variants_count;
+
+	cgltf_unique_id* unique_ids;
+	cgltf_size unique_ids_count;
 
 	cgltf_extras extras;
 
@@ -1670,6 +1682,45 @@ static cgltf_size cgltf_calc_index_bound(cgltf_buffer_view* buffer_view, cgltf_s
 #define CGLTF_ASSERT_IF(cond, result) if (cond) return result;
 #endif
 
+static cgltf_bool cgltf_valid_unique_id_key(const char* key)
+{
+	if (!key || !*key) return 0;
+	for (const unsigned char* p = (const unsigned char*)key; *p; ++p)
+	{
+		unsigned char c = *p;
+		if (c < 0x20 || c == 0x7F) return 0;
+		if (c == 0xC2 && p[1] >= 0x80 && p[1] <= 0x9F) return 0;
+		switch (c)
+		{
+		case '"': case '#': case '*': case ',': case '.': case ':':
+		case '|': case '?': case '@': case '<': case '>': case '{':
+		case '}': case '[': case ']': case '/': case '\\': case '%':
+			return 0;
+		default:
+			break;
+		}
+	}
+	return 1;
+}
+
+static cgltf_bool cgltf_valid_unique_id_pointer(const char* pointer)
+{
+	if (!pointer || pointer[0] != '/') return 0;
+	if (strncmp(pointer, "/uniqueIds", 10) == 0 && (pointer[10] == '\0' || pointer[10] == '/'))
+	{
+		return 0;
+	}
+	for (const char* p = pointer; *p; ++p)
+	{
+		if (*p == '~')
+		{
+			if (p[1] != '0' && p[1] != '1') return 0;
+			++p;
+		}
+	}
+	return 1;
+}
+
 static cgltf_bool cgltf_is_2_1_component_type(cgltf_component_type type)
 {
 	return type == cgltf_component_type_r_32 ||
@@ -1755,6 +1806,15 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 		}
 		if (accessor->normalized && (accessor->component_type == cgltf_component_type_r_16f ||
 			accessor->component_type == cgltf_component_type_r_64f))
+		{
+			return cgltf_result_invalid_gltf;
+		}
+	}
+
+	for (cgltf_size i = 0; i < data->unique_ids_count; ++i)
+	{
+		const cgltf_unique_id* uid = &data->unique_ids[i];
+		if (!cgltf_valid_unique_id_key(uid->key) || !cgltf_valid_unique_id_pointer(uid->pointer))
 		{
 			return cgltf_result_invalid_gltf;
 		}
@@ -2086,6 +2146,21 @@ static void cgltf_free_extensions(cgltf_data* data, cgltf_extension* extensions,
 	data->memory.free_func(data->memory.user_data, extensions);
 }
 
+static void cgltf_free_unique_ids(cgltf_data* data)
+{
+	if (!data->unique_ids) return;
+	for (cgltf_size i = 0; i < data->unique_ids_count; ++i)
+	{
+		data->memory.free_func(data->memory.user_data, data->unique_ids[i].key);
+		data->memory.free_func(data->memory.user_data, data->unique_ids[i].pointer);
+		cgltf_free_extras(data, &data->unique_ids[i].extras);
+		cgltf_free_extensions(data, data->unique_ids[i].extensions, data->unique_ids[i].extensions_count);
+	}
+	data->memory.free_func(data->memory.user_data, data->unique_ids);
+	data->unique_ids = NULL;
+	data->unique_ids_count = 0;
+}
+
 void cgltf_free(cgltf_data* data)
 {
 	if (!data)
@@ -2350,6 +2425,8 @@ void cgltf_free(cgltf_data* data)
 	}
 
 	data->memory.free_func(data->memory.user_data, data->variants);
+
+	cgltf_free_unique_ids(data);
 
 	cgltf_free_extensions(data, data->data_extensions, data->data_extensions_count);
 	cgltf_free_extras(data, &data->extras);
@@ -7027,10 +7104,259 @@ cgltf_size cgltf_calc_size(cgltf_type type, cgltf_component_type component_type)
 
 static int cgltf_fixup_pointers(cgltf_data* out_data);
 
+static int cgltf_json_token_equals_decoded(cgltf_options* options, jsmntok_t const* tok, const uint8_t* json_chunk, const char* target, cgltf_size target_len)
+{
+	if (tok->type != JSMN_STRING) return 0;
+	cgltf_size raw_len = (cgltf_size)(tok->end - tok->start);
+	char stack_buf[256];
+	char* buf = stack_buf;
+	if (raw_len + 1 > sizeof(stack_buf))
+	{
+		buf = (char*)options->memory.alloc_func(options->memory.user_data, raw_len + 1);
+		if (!buf) return CGLTF_ERROR_NOMEM;
+	}
+	memcpy(buf, json_chunk + tok->start, raw_len);
+	buf[raw_len] = 0;
+	cgltf_size decoded_len = cgltf_decode_string(buf);
+	int match = (decoded_len == target_len) && (memcmp(buf, target, target_len) == 0);
+	if (buf != stack_buf)
+	{
+		options->memory.free_func(options->memory.user_data, buf);
+	}
+	return match;
+}
+
+static int cgltf_resolve_json_pointer(cgltf_options* options, jsmntok_t const* tokens, int root, const uint8_t* json_chunk, const char* pointer)
+{
+	if (!cgltf_valid_unique_id_pointer(pointer)) return 0;
+
+	cgltf_size max_len = strlen(pointer);
+	char stack_seg[256];
+	char* seg = stack_seg;
+	if (max_len + 1 > sizeof(stack_seg))
+	{
+		seg = (char*)options->memory.alloc_func(options->memory.user_data, max_len + 1);
+		if (!seg) return CGLTF_ERROR_NOMEM;
+	}
+
+	int cur = root;
+	const char* p = pointer;
+	int found = 1;
+
+	while (*p == '/')
+	{
+		++p;
+		cgltf_size seg_len = 0;
+		while (*p && *p != '/')
+		{
+			if (*p == '~')
+			{
+				seg[seg_len++] = (p[1] == '0') ? '~' : '/';
+				p += 2;
+			}
+			else
+			{
+				seg[seg_len++] = *p++;
+			}
+		}
+		seg[seg_len] = 0;
+
+		if (tokens[cur].type == JSMN_OBJECT)
+		{
+			int obj_size = tokens[cur].size;
+			int child = cur + 1;
+			int match = -1;
+			for (int j = 0; j < obj_size; ++j)
+			{
+				if (tokens[child].type != JSMN_STRING)
+				{
+					found = 0;
+					break;
+				}
+				int eq = cgltf_json_token_equals_decoded(options, &tokens[child], json_chunk, seg, seg_len);
+				if (eq < 0)
+				{
+					if (seg != stack_seg) options->memory.free_func(options->memory.user_data, seg);
+					return eq;
+				}
+				if (eq)
+				{
+					match = child + 1;
+				}
+				child = cgltf_skip_json(tokens, child + 1);
+				if (child < 0)
+				{
+					found = 0;
+					break;
+				}
+			}
+			if (match < 0)
+			{
+				found = 0;
+				break;
+			}
+			cur = match;
+		}
+		else if (tokens[cur].type == JSMN_ARRAY)
+		{
+			if (seg_len == 0) { found = 0; break; }
+			cgltf_size idx = 0;
+			if (seg_len == 1 && seg[0] == '0')
+			{
+				idx = 0;
+			}
+			else
+			{
+				if (seg[0] < '1' || seg[0] > '9') { found = 0; break; }
+				for (cgltf_size k = 0; k < seg_len; ++k)
+				{
+					if (seg[k] < '0' || seg[k] > '9') { found = 0; break; }
+					cgltf_size digit = (cgltf_size)(seg[k] - '0');
+					if (idx > (SIZE_MAX - digit) / 10) { found = 0; break; }
+					idx = idx * 10 + digit;
+				}
+			}
+			if (!found || idx >= (cgltf_size)tokens[cur].size)
+			{
+				found = 0;
+				break;
+			}
+			int child = cur + 1;
+			for (cgltf_size k = 0; k < idx; ++k)
+			{
+				child = cgltf_skip_json(tokens, child);
+				if (child < 0) { found = 0; break; }
+			}
+			if (!found) break;
+			cur = child;
+		}
+		else
+		{
+			found = 0;
+			break;
+		}
+	}
+
+	if (seg != stack_seg)
+	{
+		options->memory.free_func(options->memory.user_data, seg);
+	}
+	return found;
+}
+
+static int cgltf_parse_json_unique_ids(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_data* out_data)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+
+	int size = tokens[i].size;
+	if (size < 1)
+	{
+		return CGLTF_ERROR_JSON;
+	}
+
+	cgltf_unique_id* entries = (cgltf_unique_id*)cgltf_calloc(options, sizeof(cgltf_unique_id), size);
+	if (!entries)
+	{
+		return CGLTF_ERROR_NOMEM;
+	}
+	out_data->unique_ids = entries;
+	out_data->unique_ids_count = 0;
+
+	++i;
+	for (int j = 0; j < size; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+
+		char* key = NULL;
+		i = cgltf_parse_json_uri(options, tokens, i, json_chunk, &key);
+		if (i < 0)
+		{
+			options->memory.free_func(options->memory.user_data, key);
+			return i;
+		}
+
+		CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+		int entry_size = tokens[i].size;
+		++i;
+
+		cgltf_unique_id entry;
+		memset(&entry, 0, sizeof(entry));
+		entry.key = key;
+
+		for (int k = 0; k < entry_size; ++k)
+		{
+			if (tokens[i].type != JSMN_STRING || tokens[i].size == 0)
+			{
+				options->memory.free_func(options->memory.user_data, entry.key);
+				options->memory.free_func(options->memory.user_data, entry.pointer);
+				cgltf_free_extras(out_data, &entry.extras);
+				cgltf_free_extensions(out_data, entry.extensions, entry.extensions_count);
+				return CGLTF_ERROR_JSON;
+			}
+
+			if (cgltf_json_strcmp(tokens + i, json_chunk, "pointer") == 0)
+			{
+				options->memory.free_func(options->memory.user_data, entry.pointer);
+				entry.pointer = NULL;
+				i = cgltf_parse_json_uri(options, tokens, i + 1, json_chunk, &entry.pointer);
+			}
+			else if (cgltf_json_strcmp(tokens + i, json_chunk, "extras") == 0)
+			{
+				cgltf_free_extras(out_data, &entry.extras);
+				memset(&entry.extras, 0, sizeof(entry.extras));
+				i = cgltf_parse_json_extras(options, tokens, i + 1, json_chunk, &entry.extras);
+			}
+			else if (cgltf_json_strcmp(tokens + i, json_chunk, "extensions") == 0)
+			{
+				cgltf_free_extensions(out_data, entry.extensions, entry.extensions_count);
+				entry.extensions = NULL;
+				entry.extensions_count = 0;
+				i = cgltf_parse_json_unprocessed_extensions(options, tokens, i, json_chunk, &entry.extensions_count, &entry.extensions);
+			}
+			else
+			{
+				i = cgltf_skip_json(tokens, i + 1);
+			}
+
+			if (i < 0)
+			{
+				options->memory.free_func(options->memory.user_data, entry.key);
+				options->memory.free_func(options->memory.user_data, entry.pointer);
+				cgltf_free_extras(out_data, &entry.extras);
+				cgltf_free_extensions(out_data, entry.extensions, entry.extensions_count);
+				return i;
+			}
+		}
+
+		// Duplicate keys are allowed on import; last-encountered instance wins.
+		cgltf_size target_idx = out_data->unique_ids_count;
+		for (cgltf_size m = 0; m < out_data->unique_ids_count; ++m)
+		{
+			if (strcmp(entries[m].key, entry.key) == 0)
+			{
+				options->memory.free_func(options->memory.user_data, entries[m].key);
+				options->memory.free_func(options->memory.user_data, entries[m].pointer);
+				cgltf_free_extras(out_data, &entries[m].extras);
+				cgltf_free_extensions(out_data, entries[m].extensions, entries[m].extensions_count);
+				target_idx = m;
+				break;
+			}
+		}
+		entries[target_idx] = entry;
+		if (target_idx == out_data->unique_ids_count)
+		{
+			++out_data->unique_ids_count;
+		}
+	}
+
+	return i;
+}
+
 static int cgltf_parse_json_root(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_data* out_data)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
 
+	int root = i;
 	int size = tokens[i].size;
 	++i;
 
@@ -7049,6 +7375,8 @@ static int cgltf_parse_json_root(cgltf_options* options, jsmntok_t const* tokens
 		if (asset_key < 0) return asset_key;
 	}
 	if (!out_data->asset.version) return CGLTF_ERROR_JSON;
+	cgltf_version asset_version = { 0, 0 };
+	if (!cgltf_parse_version(out_data->asset.version, &asset_version)) return CGLTF_ERROR_JSON;
 
 	for (int j = 0; j < size; ++j)
 	{
@@ -7111,6 +7439,18 @@ static int cgltf_parse_json_root(cgltf_options* options, jsmntok_t const* tokens
 		else if (cgltf_json_strcmp(tokens + i, json_chunk, "animations") == 0)
 		{
 			i = cgltf_parse_json_animations(options, tokens, i + 1, json_chunk, out_data);
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "uniqueIds") == 0)
+		{
+			if (asset_version.minor >= 1)
+			{
+				cgltf_free_unique_ids(out_data);
+				i = cgltf_parse_json_unique_ids(options, tokens, i + 1, json_chunk, out_data);
+			}
+			else
+			{
+				i = cgltf_skip_json(tokens, i + 1);
+			}
 		}
 		else if (cgltf_json_strcmp(tokens+i, json_chunk, "extras") == 0)
 		{
@@ -7225,6 +7565,18 @@ static int cgltf_parse_json_root(cgltf_options* options, jsmntok_t const* tokens
 		{
 			return i;
 		}
+	}
+
+	for (cgltf_size k = 0; k < out_data->unique_ids_count; ++k)
+	{
+		const cgltf_unique_id* uid = &out_data->unique_ids[k];
+		if (!cgltf_valid_unique_id_key(uid->key) || !uid->pointer)
+		{
+			return CGLTF_ERROR_JSON;
+		}
+		int resolved = cgltf_resolve_json_pointer(options, tokens, root, json_chunk, uid->pointer);
+		if (resolved < 0) return resolved;
+		if (resolved == 0) return CGLTF_ERROR_JSON;
 	}
 
 	return i;

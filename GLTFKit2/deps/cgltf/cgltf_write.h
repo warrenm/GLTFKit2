@@ -245,14 +245,11 @@ static void cgltf_write_strprop(cgltf_write_context* context, const char* label,
 	}
 }
 
-// Unlike ordinary cgltf strings, URIs have already been JSON-decoded.
-static void cgltf_write_uri(cgltf_write_context* context, const char* uri)
+static void cgltf_write_escaped_string(cgltf_write_context* context, const char* str)
 {
-	if (!uri) return;
-	cgltf_write_indent(context);
-	CGLTF_SPRINTF("\"uri\": \"");
-	const char* start = uri;
-	for (const char* p = uri; *p; ++p)
+	CGLTF_SPRINTF("\"");
+	const char* start = str;
+	for (const char* p = str; *p; ++p)
 	{
 		if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20)
 		{
@@ -261,7 +258,30 @@ static void cgltf_write_uri(cgltf_write_context* context, const char* uri)
 		}
 	}
 	CGLTF_SPRINTF("%s\"", start);
+}
+
+// Unlike ordinary cgltf strings, URIs have already been JSON-decoded.
+static void cgltf_write_uri(cgltf_write_context* context, const char* uri)
+{
+	if (!uri) return;
+	cgltf_write_indent(context);
+	CGLTF_SPRINTF("\"uri\": ");
+	cgltf_write_escaped_string(context, uri);
 	context->needs_comma = 1;
+}
+
+static void cgltf_write_unprocessed_extensions(cgltf_write_context* context, const cgltf_extension* extensions, cgltf_size count)
+{
+	if (!extensions || count == 0) return;
+	cgltf_write_line(context, "\"extensions\": {");
+	for (cgltf_size i = 0; i < count; ++i)
+	{
+		if (!extensions[i].name || !extensions[i].data) continue;
+		cgltf_write_indent(context);
+		CGLTF_SPRINTF("\"%s\": %s", extensions[i].name, extensions[i].data);
+		context->needs_comma = 1;
+	}
+	cgltf_write_line(context, "}");
 }
 
 static void cgltf_write_extras(cgltf_write_context* context, const cgltf_extras* extras)
@@ -284,6 +304,29 @@ static void cgltf_write_extras(cgltf_write_context* context, const cgltf_extras*
 			context->needs_comma = 1;
 		}
 	}
+}
+
+static void cgltf_write_unique_ids(cgltf_write_context* context, const cgltf_unique_id* unique_ids, cgltf_size count)
+{
+	if (!unique_ids || count == 0) return;
+	cgltf_write_line(context, "\"uniqueIds\": {");
+	for (cgltf_size i = 0; i < count; ++i)
+	{
+		const cgltf_unique_id* uid = &unique_ids[i];
+		cgltf_write_indent(context);
+		cgltf_write_escaped_string(context, uid->key);
+		CGLTF_SPRINTF(": {");
+		++context->depth;
+		context->needs_comma = 0;
+		cgltf_write_indent(context);
+		CGLTF_SPRINTF("\"pointer\": ");
+		cgltf_write_escaped_string(context, uid->pointer);
+		context->needs_comma = 1;
+		cgltf_write_unprocessed_extensions(context, uid->extensions, uid->extensions_count);
+		cgltf_write_extras(context, &uid->extras);
+		cgltf_write_line(context, "}");
+	}
+	cgltf_write_line(context, "}");
 }
 
 static void cgltf_write_stritem(cgltf_write_context* context, const char* item)
@@ -1687,6 +1730,8 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 		cgltf_write_extensions(context, context->required_extension_flags);
 		cgltf_write_line(context, "]");
 	}
+
+	cgltf_write_unique_ids(context, data->unique_ids, data->unique_ids_count);
 
 	cgltf_write_extras(context, &data->extras);
 

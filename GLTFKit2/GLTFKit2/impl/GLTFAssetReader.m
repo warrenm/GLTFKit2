@@ -1471,6 +1471,19 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     self.asset.skins = [self convertSkins];
     self.asset.animations = [self convertAnimations];
     self.asset.scenes = [self convertScenes];
+    if (gltf->unique_ids_count > 0) {
+        NSMutableDictionary<NSString *, GLTFUniqueID *> *uniqueIds = [NSMutableDictionary dictionaryWithCapacity:gltf->unique_ids_count];
+        for (cgltf_size i = 0; i < gltf->unique_ids_count; ++i) {
+            cgltf_unique_id *u = &gltf->unique_ids[i];
+            NSString *key = [NSString stringWithUTF8String:u->key];
+            NSString *pointer = [NSString stringWithUTF8String:u->pointer];
+            GLTFUniqueID *uniqueId = [[GLTFUniqueID alloc] initWithPointer:pointer];
+            uniqueId.extensions = GLTFConvertExtensions(u->extensions, u->extensions_count, nil);
+            uniqueId.extras = GLTFObjectFromExtras(gltf->json, u->extras, nil);
+            uniqueIds[key] = uniqueId;
+        }
+        self.asset.uniqueIds = uniqueIds;
+    }
     if (gltf->scene) {
         size_t sceneIndex = cgltf_scene_index(gltf, gltf->scene);
         GLTFScene *scene = self.asset.scenes[sceneIndex];

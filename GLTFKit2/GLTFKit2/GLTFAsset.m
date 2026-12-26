@@ -449,6 +449,19 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
         _scenes = @[];
         _skins = @[];
         _textures = @[];
+        _uniqueIds = @{};
+    }
+    return self;
+}
+
+@end
+
+@implementation GLTFUniqueID
+
+- (instancetype)initWithPointer:(NSString *)pointer {
+    if (self = [super init]) {
+        _pointer = [pointer copy];
+        _extensions = @{};
     }
     return self;
 }

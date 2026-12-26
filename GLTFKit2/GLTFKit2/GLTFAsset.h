@@ -137,7 +137,7 @@ typedef BOOL (^GLTFFilterPredicate)(GLTFObject *entry, NSString *identifier, BOO
 
 @class GLTFAccessor, GLTFAnimation, GLTFBuffer, GLTFBufferView, GLTFCamera, GLTFImage, GLTFLight;
 @class GLTFMaterial, GLTFMaterialMapping, GLTFMaterialVariant, GLTFMesh, GLTFNode, GLTFPrimitive;
-@class GLTFScene, GLTFSkin, GLTFTexture, GLTFTextureSampler;
+@class GLTFScene, GLTFSkin, GLTFTexture, GLTFTextureSampler, GLTFUniqueID;
 
 @protocol GLTFDracoMeshDecompressor
 + (GLTFPrimitive *)newPrimitiveForCompressedBufferView:(GLTFBufferView *)bufferView
@@ -191,6 +191,19 @@ GLTFKIT2_EXPORT
 @property (nonatomic, copy) NSArray<GLTFScene *> *scenes;
 @property (nonatomic, copy) NSArray<GLTFSkin *> *skins;
 @property (nonatomic, copy) NSArray<GLTFTexture *> *textures;
+@property (nonatomic, copy) NSDictionary<NSString *, GLTFUniqueID *> *uniqueIds;
+
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFUniqueID : NSObject
+
+@property (nonatomic, copy) NSString *pointer;
+@property (nonatomic, copy) NSDictionary<NSString *, id> *extensions;
+@property (nonatomic, nullable, copy) id extras;
+
+- (instancetype)initWithPointer:(NSString *)pointer NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
 
 @end
 
