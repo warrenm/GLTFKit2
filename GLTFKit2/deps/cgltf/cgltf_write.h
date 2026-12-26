@@ -1126,6 +1126,21 @@ static void cgltf_write_node(cgltf_write_context* context, const cgltf_node* nod
 	CGLTF_WRITE_IDXARRPROP("children", node->children_count, node->children, context->data->nodes);
 	CGLTF_WRITE_IDXPROP("mesh", node->mesh, context->data->meshes);
 	cgltf_write_strprop(context, "name", node->name);
+	if (node->bounding_volume)
+	{
+		const cgltf_bounding_volume* volume = node->bounding_volume;
+		cgltf_write_line(context, "\"boundingVolume\": {");
+		CGLTF_WRITE_IDXPROP("shape", volume->shape, context->data->shapes);
+		if (volume->translation[0] || volume->translation[1] || volume->translation[2])
+			cgltf_write_floatarrayprop(context, "translation", volume->translation, 3);
+		if (volume->rotation[0] || volume->rotation[1] || volume->rotation[2] || volume->rotation[3] != 1)
+			cgltf_write_floatarrayprop(context, "rotation", volume->rotation, 4);
+		if (volume->scale[0] != 1 || volume->scale[1] != 1 || volume->scale[2] != 1)
+			cgltf_write_floatarrayprop(context, "scale", volume->scale, 3);
+		cgltf_write_unprocessed_extensions(context, volume->extensions, volume->extensions_count);
+		cgltf_write_extras(context, &volume->extras);
+		cgltf_write_line(context, "}");
+	}
 	if (node->has_core_visibility)
 	{
 		bool visible = node->has_node_visibility ? node->core_visible : node->visible;

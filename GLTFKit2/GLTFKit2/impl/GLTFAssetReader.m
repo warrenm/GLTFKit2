@@ -1224,6 +1224,17 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         GLTFNode *node = [GLTFNode new];
         node.hoverable = n->hoverable;
         node.selectable = n->selectable;
+        if (n->bounding_volume) {
+            const cgltf_bounding_volume *v = n->bounding_volume;
+            GLTFShape *shape = self.asset.shapes[v->shape - gltf->shapes];
+            GLTFBoundingVolume *volume = [[GLTFBoundingVolume alloc] initWithShape:shape];
+            volume.translation = simd_make_float3(v->translation[0], v->translation[1], v->translation[2]);
+            volume.rotation = simd_quaternion(v->rotation[0], v->rotation[1], v->rotation[2], v->rotation[3]);
+            volume.scale = simd_make_float3(v->scale[0], v->scale[1], v->scale[2]);
+            volume.extensions = GLTFConvertExtensions(v->extensions, v->extensions_count, nil);
+            volume.extras = GLTFObjectFromExtras(gltf->json, v->extras, nil);
+            node.boundingVolume = volume;
+        }
         node.visible = n->visible;
         if (n->camera) {
             size_t cameraIndex = cgltf_camera_index(gltf, n->camera);

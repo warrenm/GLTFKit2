@@ -715,9 +715,26 @@ GLTFKIT2_EXPORT
 
 @end
 
+/// An instance of a box or sphere in the owning node's local space.
+GLTFKIT2_EXPORT
+@interface GLTFBoundingVolume : GLTFObject
+
+@property (nonatomic, strong) GLTFShape *shape;
+@property (nonatomic, assign) simd_quatf rotation;
+@property (nonatomic, assign) simd_float3 scale;
+@property (nonatomic, assign) simd_float3 translation;
+/// Maps shape coordinates into node-local coordinates using T * R * S.
+@property (nonatomic, readonly) simd_float4x4 matrix;
+
+- (instancetype)initWithShape:(GLTFShape *)shape NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
 GLTFKIT2_EXPORT
 @interface GLTFNode : GLTFObject
 
+@property (nonatomic, nullable, strong) GLTFBoundingVolume *boundingVolume;
 @property (nonatomic, nullable, strong) GLTFCamera *camera;
 @property (nonatomic, nullable, strong) GLTFLight *light;
 @property (nonatomic, copy) NSArray<GLTFNode *> *childNodes;

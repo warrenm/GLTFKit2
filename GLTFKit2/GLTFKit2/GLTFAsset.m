@@ -1219,6 +1219,28 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
 
 @end
 
+@implementation GLTFBoundingVolume
+
+- (instancetype)initWithShape:(GLTFShape *)shape {
+    if ((self = [super init])) {
+        _shape = shape;
+        _rotation = simd_quaternion(0.0f, 0.0f, 0.0f, 1.0f);
+        _scale = simd_make_float3(1, 1, 1);
+    }
+    return self;
+}
+
+- (simd_float4x4)matrix {
+    simd_float4x4 matrix = simd_matrix4x4(_rotation);
+    matrix.columns[0] *= _scale.x;
+    matrix.columns[1] *= _scale.y;
+    matrix.columns[2] *= _scale.z;
+    matrix.columns[3] = simd_make_float4(_translation, 1);
+    return matrix;
+}
+
+@end
+
 @implementation GLTFNode
 
 @synthesize childNodes=_childNodes;
