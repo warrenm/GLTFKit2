@@ -17,7 +17,9 @@
  * `cgltf_result cgltf_write_file(const cgltf_options* options, const char*
  * path, const cgltf_data* data)` writes a glTF data to the given file path.
  * If `options->type` is `cgltf_file_type_glb`, both JSON content and binary
- * buffer of the given glTF data will be written in a GLB format.
+ * chunks are written in GLB format. Set options->glb_version to 2 or 3
+ * to force a version. Zero preserves GLBv3 inputs and otherwise uses GLBv2
+ * when the layout and total length permit it.
  * Otherwise, only the JSON part will be written.
  * External buffers and images are not written out. `data` is not deallocated.
  *
@@ -683,6 +685,7 @@ static void cgltf_write_buffer(cgltf_write_context* context, const cgltf_buffer*
 	cgltf_write_line(context, "{");
 	cgltf_write_strprop(context, "name", buffer->name);
 	cgltf_write_uri(context, buffer->uri);
+	if (buffer->has_chunk) cgltf_write_sizeprop(context, "chunk", buffer->chunk, (cgltf_size)-1);
 	cgltf_write_sizeprop(context, "byteLength", buffer->size, (cgltf_size)-1);
 	cgltf_write_extras(context, &buffer->extras);
 	cgltf_write_line(context, "}");
@@ -1261,8 +1264,8 @@ static void cgltf_write_accessor(cgltf_write_context* context, const cgltf_acces
 	cgltf_write_strprop(context, "type", cgltf_str_from_type(accessor->type));
 	cgltf_size dim = cgltf_dim_from_type(accessor->type);
 	cgltf_write_boolprop_optional(context, "normalized", (bool)accessor->normalized, false);
-	cgltf_write_sizeprop(context, "byteOffset", (int)accessor->offset, 0);
-	cgltf_write_intprop(context, "count", (int)accessor->count, -1);
+	cgltf_write_sizeprop(context, "byteOffset", accessor->offset, 0);
+	cgltf_write_sizeprop(context, "count", accessor->count, (cgltf_size)-1);
 	if (accessor->has_min)
 	{
 		cgltf_write_floatarrayprop(context, "min", accessor->min, dim);
@@ -1274,14 +1277,14 @@ static void cgltf_write_accessor(cgltf_write_context* context, const cgltf_acces
 	if (accessor->is_sparse)
 	{
 		cgltf_write_line(context, "\"sparse\": {");
-		cgltf_write_intprop(context, "count", (int)accessor->sparse.count, 0);
+		cgltf_write_sizeprop(context, "count", accessor->sparse.count, 0);
 		cgltf_write_line(context, "\"indices\": {");
-		cgltf_write_sizeprop(context, "byteOffset", (int)accessor->sparse.indices_byte_offset, 0);
+		cgltf_write_sizeprop(context, "byteOffset", accessor->sparse.indices_byte_offset, 0);
 		CGLTF_WRITE_IDXPROP("bufferView", accessor->sparse.indices_buffer_view, context->data->buffer_views);
 		cgltf_write_intprop(context, "componentType", cgltf_int_from_component_type(accessor->sparse.indices_component_type), 0);
 		cgltf_write_line(context, "}");
 		cgltf_write_line(context, "\"values\": {");
-		cgltf_write_sizeprop(context, "byteOffset", (int)accessor->sparse.values_byte_offset, 0);
+		cgltf_write_sizeprop(context, "byteOffset", accessor->sparse.values_byte_offset, 0);
 		CGLTF_WRITE_IDXPROP("bufferView", accessor->sparse.values_buffer_view, context->data->buffer_views);
 		cgltf_write_line(context, "}");
 		cgltf_write_line(context, "}");
@@ -1414,70 +1417,140 @@ static void cgltf_write_variant(cgltf_write_context* context, const cgltf_materi
 	cgltf_write_line(context, "}");
 }
 
-static void cgltf_write_glb(FILE* file, const void* json_buf, const cgltf_size json_size, const void* bin_buf, const cgltf_size bin_size)
+static void cgltf_store_le(uint8_t* p, uint64_t value, unsigned width)
 {
-	char header[GlbHeaderSize];
-	char chunk_header[GlbChunkHeaderSize];
-	char json_pad[3] = { 0x20, 0x20, 0x20 };
-	char bin_pad[3] = { 0, 0, 0 };
+	for (unsigned i = 0; i < width; ++i)
+		p[i] = (uint8_t)(value >> (8 * i));
+}
 
-	cgltf_size json_padsize = (json_size % 4 != 0) ? 4 - json_size % 4 : 0;
-	cgltf_size bin_padsize = (bin_size % 4 != 0) ? 4 - bin_size % 4 : 0;
-	cgltf_size total_size = GlbHeaderSize + GlbChunkHeaderSize + json_size + json_padsize;
-	if (bin_buf != NULL && bin_size > 0) {
-		total_size += GlbChunkHeaderSize + bin_size + bin_padsize;
+static cgltf_size cgltf_chunk_padding(cgltf_uint version, cgltf_size size, bool last)
+{
+	if (version == 3 && last) return 0;
+	cgltf_size alignment = version == 3 ? 8 : 4;
+	return (alignment - size % alignment) % alignment;
+}
+
+static cgltf_result cgltf_glb_length(const cgltf_glb_chunk* chunks, cgltf_size count, cgltf_uint version, uint64_t* length)
+{
+	uint64_t limit = version == 3 ? INT64_MAX : UINT32_MAX;
+	*length = version == 3 ? 16 : GlbHeaderSize;
+	for (cgltf_size i = 0; i < count; ++i)
+	{
+		const cgltf_glb_chunk* chunk = &chunks[i];
+		if (version == 2 && (chunk->encoding || (chunk->type == GlbMagicJsonChunk) != (i == 0) ||
+			(chunk->type == GlbMagicBinChunk && i != 1))) return cgltf_result_invalid_options;
+		uint64_t overhead = (version == 3 ? 16 : GlbChunkHeaderSize) + cgltf_chunk_padding(version, chunk->size, i + 1 == count);
+		if (overhead > limit - *length || chunk->size > limit - *length - overhead)
+			return cgltf_result_invalid_options;
+		*length += overhead + chunk->size;
 	}
+	return cgltf_result_success;
+}
 
-	// Write a GLB header
-	memcpy(header, &GlbMagic, 4);
-	memcpy(header + 4, &GlbVersion, 4);
-	memcpy(header + 8, &total_size, 4);
-	fwrite(header, 1, GlbHeaderSize, file);
-
-	// Write a JSON chunk (header & data)
-	uint32_t json_chunk_size = (uint32_t)(json_size + json_padsize);
-	memcpy(chunk_header, &json_chunk_size, 4);
-	memcpy(chunk_header + 4, &GlbMagicJsonChunk, 4);
-	fwrite(chunk_header, 1, GlbChunkHeaderSize, file);
-
-	fwrite(json_buf, 1, json_size, file);
-	fwrite(json_pad, 1, json_padsize, file);
-
-	if (bin_buf != NULL && bin_size > 0) {
-		// Write a binary chunk (header & data)
-		uint32_t bin_chunk_size = (uint32_t)(bin_size + bin_padsize);
-		memcpy(chunk_header, &bin_chunk_size, 4);
-		memcpy(chunk_header + 4, &GlbMagicBinChunk, 4);
-		fwrite(chunk_header, 1, GlbChunkHeaderSize, file);
-
-		fwrite(bin_buf, 1, bin_size, file);
-		fwrite(bin_pad, 1, bin_padsize, file);
+static cgltf_result cgltf_write_glb(FILE* file, const cgltf_glb_chunk* chunks, cgltf_size count, cgltf_uint version, uint64_t length)
+{
+	uint8_t header[16];
+	cgltf_store_le(header, GlbMagic, 4);
+	cgltf_store_le(header + 4, version, 4);
+	cgltf_store_le(header + 8, length, version == 3 ? 8 : 4);
+	cgltf_size header_size = version == 3 ? 16 : GlbHeaderSize;
+	if (fwrite(header, 1, header_size, file) != header_size) return cgltf_result_io_error;
+	for (cgltf_size i = 0; i < count; ++i)
+	{
+		const cgltf_glb_chunk* chunk = &chunks[i];
+		cgltf_size pad = cgltf_chunk_padding(version, chunk->size, i + 1 == count);
+		uint8_t padding[7] = { 0 };
+		if (version == 3)
+		{
+			cgltf_store_le(header, chunk->type, 4);
+			cgltf_store_le(header + 4, chunk->encoding, 4);
+			cgltf_store_le(header + 8, chunk->size, 8);
+		}
+		else
+		{
+			cgltf_store_le(header, chunk->size + pad, 4);
+			cgltf_store_le(header + 4, chunk->type, 4);
+			if (chunk->type == GlbMagicJsonChunk) memset(padding, ' ', pad);
+		}
+		cgltf_size n = version == 3 ? 16 : GlbChunkHeaderSize;
+		if (fwrite(header, 1, n, file) != n ||
+			(chunk->size && fwrite(chunk->data, 1, chunk->size, file) != chunk->size) ||
+			fwrite(padding, 1, pad, file) != pad) return cgltf_result_io_error;
 	}
+	return cgltf_result_success;
+}
+
+/* Preserve original chunk indices, replacing only the main JSON and legacy BIN payloads. */
+static cgltf_result cgltf_prepare_glb(const cgltf_options* options, const cgltf_data* data, const char* json,
+	cgltf_size size, cgltf_glb_chunk** chunks, cgltf_size* count, cgltf_uint* version, uint64_t* length)
+{
+	*count = data->chunks_count ? data->chunks_count : (data->bin ? 2 : 1);
+	*chunks = (cgltf_glb_chunk*)calloc(*count, sizeof(cgltf_glb_chunk));
+	if (!*chunks) return cgltf_result_out_of_memory;
+	cgltf_glb_chunk* list = *chunks;
+	if (data->chunks_count)
+		memcpy(list, data->chunks, *count * sizeof(*list));
+	else
+	{
+		list[0].type = GlbMagicJsonChunk;
+		if (data->bin) list[1].type = GlbMagicBinChunk;
+	}
+	cgltf_size main_json = 0;
+	while (main_json < *count && list[main_json].type != GlbMagicJsonChunk) ++main_json;
+	if (main_json == *count || list[main_json].encoding) return cgltf_result_invalid_gltf;
+	list[main_json].data = json;
+	list[main_json].size = size;
+	if (main_json == 0 && *count > 1 && list[1].type == GlbMagicBinChunk && !list[1].encoding && data->bin)
+	{
+		list[1].data = data->bin;
+		list[1].size = data->bin_size;
+	}
+	for (cgltf_size i = 0; i < *count; ++i)
+		if (list[i].size && !list[i].data) return cgltf_result_invalid_gltf;
+	*version = options->glb_version ? options->glb_version : (data->glb_version == 3 ? 3 : 2);
+	if (*version != 2 && *version != 3) return cgltf_result_invalid_options;
+	cgltf_result result = cgltf_glb_length(list, *count, *version, length);
+	if (!options->glb_version && *version == 2 && result != cgltf_result_success)
+	{
+		*version = 3;
+		result = cgltf_glb_length(list, *count, *version, length);
+	}
+	return result;
 }
 
 cgltf_result cgltf_write_file(const cgltf_options* options, const char* path, const cgltf_data* data)
 {
 	cgltf_size expected = cgltf_write(options, NULL, 0, data);
-	char* buffer = (char*) malloc(expected);
+	char* buffer = (char*)malloc(expected);
+	if (!buffer) return cgltf_result_out_of_memory;
 	cgltf_size actual = cgltf_write(options, buffer, expected, data);
-	if (expected != actual) {
-		fprintf(stderr, "Error: expected %zu bytes but wrote %zu bytes.\n", expected, actual);
-	}
-	FILE* file = fopen(path, "wb");
-	if (!file)
+	if (!actual || actual != expected)
 	{
-		return cgltf_result_file_not_found;
+		free(buffer);
+		return cgltf_result_io_error;
 	}
-	// Note that cgltf_write() includes a null terminator, which we omit from the file content.
-	if (options->type == cgltf_file_type_glb) {
-		cgltf_write_glb(file, buffer, actual - 1, data->bin, data->bin_size);
-	} else {
-		// Write a plain JSON file.
-		fwrite(buffer, actual - 1, 1, file);
+	/* The JSON writer includes a null terminator. */
+	cgltf_glb_chunk* chunks = NULL;
+	cgltf_size count = 0;
+	cgltf_uint version = 0;
+	uint64_t length = 0;
+	cgltf_result result = cgltf_result_success;
+	if (options->type == cgltf_file_type_glb)
+		result = cgltf_prepare_glb(options, data, buffer, actual - 1, &chunks, &count, &version, &length);
+	if (result == cgltf_result_success)
+	{
+		FILE* file = fopen(path, "wb");
+		if (!file) result = cgltf_result_file_not_found;
+		else
+		{
+			if (chunks) result = cgltf_write_glb(file, chunks, count, version, length);
+			else if (fwrite(buffer, 1, actual - 1, file) != actual - 1) result = cgltf_result_io_error;
+			if (fclose(file) != 0) result = cgltf_result_io_error;
+		}
 	}
-	fclose(file);
+	free(chunks);
 	free(buffer);
-	return cgltf_result_success;
+	return result;
 }
 
 static void cgltf_write_extensions(cgltf_write_context* context, uint32_t extension_flags)

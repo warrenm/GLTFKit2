@@ -70,9 +70,11 @@ Below is a checklist of glTF features and their current level of support.
 #### Encodings
 - [x] JSON
 - [x] Binary (.glb)
+- [x] 64-bit GLBv3 containers (draft glTF 2.1)
 
 #### Buffer Storage
 - [x] External references (`buffer.uri`)
+- [x] Explicit GLB chunk references (`buffer.chunk`, draft glTF 2.1)
 - [x] Base-64 encoded buffers
 
 #### Well-Known Vertex Accessor Semantics

@@ -170,6 +170,8 @@ GLTFKIT2_EXPORT
 @property (nonatomic, nullable) NSString *generator;
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, nullable, copy) NSString *minVersion;
+/// Binary container version (2 or 3), or zero for a standalone JSON document.
+@property (nonatomic, assign) NSUInteger glbVersion;
 @property (nonatomic, nullable, strong) GLTFImage *thumbnail;
 @property (nonatomic, copy) NSArray<NSString *> *extensionsUsed;
 @property (nonatomic, copy) NSArray<NSString *> *extensionsRequired;
@@ -306,6 +308,9 @@ GLTFKIT2_EXPORT
 
 GLTFKIT2_EXPORT
 @interface GLTFBuffer : GLTFObject
+
+/// Explicit GLB chunk index, or nil for implicit and URI-based buffers.
+@property (nonatomic, nullable, copy) NSNumber *chunkIndex;
 
 @property (nonatomic, nullable) NSData *data;
 @property (nonatomic, nullable) NSURL *uri;

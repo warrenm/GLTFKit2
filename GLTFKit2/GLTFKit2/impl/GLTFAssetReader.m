@@ -451,9 +451,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
 
     @try {
         NSError *internalError = nil;
-        NSData *internalData = data ?: [NSData dataWithContentsOfURL:assetURL
-                                                             options:(NSDataReadingOptions)0
-                                                               error:&internalError];
+        NSData *internalData = [data copy] ?: [NSData dataWithContentsOfURL:assetURL
+                                                                    options:NSDataReadingMappedIfSafe
+                                                                      error:&internalError];
         if (internalData == nil) {
             NSMutableDictionary *userInfo = [@{ NSLocalizedDescriptionKey : @"Failed to open file" } mutableCopy];
             if (internalError) {
@@ -482,7 +482,7 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
                 handler(1.0, GLTFAssetStatusError, nil, error, &stop);
             } else {
                 NSError *error = nil;
-                [self convertAsset:&error];
+                [self convertAsset:&error source:internalData];
                 if (error == nil) {
                     handler(1.0, GLTFAssetStatusComplete, self.asset, nil, &stop);
                 } else {
@@ -503,16 +503,23 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     }
 }
 
-- (NSArray *)convertBuffers {
+- (NSArray *)convertBuffers:(NSData *)source {
     NSMutableArray *buffers = [NSMutableArray arrayWithCapacity:gltf->buffers_count];
     for (int i = 0; i < gltf->buffers_count; ++i) {
         cgltf_buffer *b = gltf->buffers + i;
         GLTFBuffer *buffer = nil;
-        if (b->data) {
+        if (b->data && gltf->glb_version && b->data_free_method == cgltf_data_free_method_none) {
+            // Keep the container alive for as long as any slice of its mapped bytes is in use.
+            NSData *slice = [[NSData alloc] initWithBytesNoCopy:b->data length:b->size deallocator:^(void *bytes, NSUInteger length) {
+                (void)source;
+            }];
+            buffer = [[GLTFBuffer alloc] initWithData:slice];
+        } else if (b->data) {
             buffer = [[GLTFBuffer alloc] initWithData:[NSData dataWithBytes:b->data length:b->size]];
         } else {
             buffer = [[GLTFBuffer alloc] initWithLength:b->size];
         }
+        if (b->has_chunk) buffer.chunkIndex = @(b->chunk);
         buffer.name = b->name ? GLTFUnescapeJSONString(b->name)
                               : [self.nameGenerator nextUniqueNameWithPrefix:@"Buffer"];
         buffer.extensions = GLTFConvertExtensions(b->extensions, b->extensions_count, nil);
@@ -1487,9 +1494,10 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     return (unsupportedExtensions.count == 0);
 }
 
-- (BOOL)convertAsset:(NSError **)error {
+- (BOOL)convertAsset:(NSError **)error source:(NSData *)source {
     self.asset = [GLTFAsset new];
     self.asset.url = self.assetURL;
+    self.asset.glbVersion = gltf->glb_version;
     cgltf_asset *meta = &gltf->asset;
     if (meta->copyright) {
         self.asset.copyright = GLTFUnescapeJSONString(meta->copyright);
@@ -1526,7 +1534,7 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     self.asset.rootExtras = GLTFObjectFromExtras(gltf->json, gltf->extras, nil);
     self.asset.extensions = GLTFConvertExtensions(meta->extensions, meta->extensions_count, nil);
     self.asset.extras = GLTFObjectFromExtras(gltf->json, meta->extras, nil);
-    self.asset.buffers = [self convertBuffers];
+    self.asset.buffers = [self convertBuffers:source];
     self.asset.bufferViews = [self convertBufferViews];
     self.asset.accessors = [self convertAccessors];
     self.asset.samplers = [self convertTextureSamplers];

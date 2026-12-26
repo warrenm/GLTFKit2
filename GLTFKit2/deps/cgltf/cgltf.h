@@ -152,6 +152,7 @@ typedef struct cgltf_options
 	cgltf_size json_token_count; /* 0 == auto */
 	cgltf_memory_options memory;
 	cgltf_file_options file;
+	cgltf_uint glb_version; /* 2 == GLBv2; 3 == GLBv3; 0 == preserve version on buffer when possible. */
 } cgltf_options;
 
 typedef enum cgltf_buffer_view_type
@@ -283,6 +284,8 @@ typedef struct cgltf_buffer
 {
 	char* name;
 	cgltf_size size;
+	cgltf_bool has_chunk;
+	cgltf_size chunk; /* Explicit zero-based GLB chunk index. */
 	char* uri; /* JSON-decoded, still percent-encoded */
 	void* data; /* loaded by cgltf_load_buffers */
 	cgltf_data_free_method data_free_method;
@@ -868,8 +871,19 @@ typedef struct cgltf_asset {
 	cgltf_extension* extensions;
 } cgltf_asset;
 
+typedef struct cgltf_glb_chunk
+{
+	cgltf_uint type;
+	cgltf_uint encoding;
+	cgltf_size size;
+	const void* data; /* Raw bytes borrowed from the input, excluding GLBv3 padding. */
+} cgltf_glb_chunk;
+
 typedef struct cgltf_data
 {
+	cgltf_uint glb_version; /* Zero for standalone JSON. */
+	cgltf_glb_chunk* chunks;
+	cgltf_size chunks_count;
 	cgltf_file_type file_type;
 	void* file_data;
 	cgltf_size file_size;
@@ -1234,6 +1248,41 @@ static void cgltf_default_file_release(const struct cgltf_memory_options* memory
 
 static cgltf_result cgltf_parse_json(cgltf_options* options, const uint8_t* json_chunk, cgltf_size size, cgltf_data** out_data);
 
+/* Both GLB versions use little-endian fields. The input need not be aligned. */
+static uint32_t cgltf_read_u32(const uint8_t* p)
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static uint64_t cgltf_read_u64(const uint8_t* p)
+{
+	return cgltf_read_u32(p) | (uint64_t)cgltf_read_u32(p + 4) << 32;
+}
+
+static cgltf_result cgltf_read_chunk(const uint8_t* bytes, cgltf_size length, cgltf_uint version,
+	cgltf_size* offset, cgltf_glb_chunk* chunk)
+{
+	cgltf_size header = version == 3 ? 16 : GlbChunkHeaderSize;
+	if (length - *offset < header) return cgltf_result_data_too_short;
+	const uint8_t* p = bytes + *offset;
+	*offset += header;
+	uint64_t size = version == 3 ? cgltf_read_u64(p + 8) : cgltf_read_u32(p);
+	if (size > INT64_MAX || (version == 2 && size % 4)) return cgltf_result_invalid_gltf;
+	if (size > length - *offset) return cgltf_result_data_too_short;
+	chunk->type = cgltf_read_u32(version == 3 ? p : p + 4);
+	chunk->encoding = version == 3 ? cgltf_read_u32(p + 4) : 0;
+	chunk->data = bytes + *offset;
+	chunk->size = (cgltf_size)size;
+	*offset += chunk->size;
+	if (version == 3 && *offset < length)
+	{
+		cgltf_size padding = (8 - *offset % 8) % 8;
+		if (padding > length - *offset) return cgltf_result_data_too_short;
+		*offset += padding;
+	}
+	return cgltf_result_success;
+}
+
 cgltf_result cgltf_parse(const cgltf_options* options, const void* data, cgltf_size size, cgltf_data** out_data)
 {
 	if (size < GlbHeaderSize)
@@ -1256,9 +1305,7 @@ cgltf_result cgltf_parse(const cgltf_options* options, const void* data, cgltf_s
 		fixed_options.memory.free_func = &cgltf_default_free;
 	}
 
-	uint32_t tmp;
-	// Magic
-	memcpy(&tmp, data, 4);
+	uint32_t tmp = cgltf_read_u32((const uint8_t*)data);
 	if (tmp != GlbMagic)
 	{
 		if (fixed_options.type == cgltf_file_type_invalid)
@@ -1284,85 +1331,65 @@ cgltf_result cgltf_parse(const cgltf_options* options, const void* data, cgltf_s
 		return cgltf_result_success;
 	}
 
-	const uint8_t* ptr = (const uint8_t*)data;
-	// Version
-	memcpy(&tmp, ptr + 4, 4);
-	uint32_t version = tmp;
-	if (version != GlbVersion)
-	{
+	const uint8_t* bytes = (const uint8_t*)data;
+	cgltf_uint version = cgltf_read_u32(bytes + 4);
+	if (version != GlbVersion && version != 3)
 		return version < GlbVersion ? cgltf_result_legacy_gltf : cgltf_result_unknown_format;
-	}
 
-	// Total length
-	memcpy(&tmp, ptr + 8, 4);
-	if (tmp > size)
+	cgltf_size header = version == 3 ? 16 : GlbHeaderSize;
+	if (size < header) return cgltf_result_data_too_short;
+	uint64_t length = version == 3 ? cgltf_read_u64(bytes + 8) : cgltf_read_u32(bytes + 8);
+	if (length > INT64_MAX || length < header || (version == 2 && length % 4))
+		return cgltf_result_invalid_gltf;
+	if (length > size) return cgltf_result_data_too_short;
+
+	/* Count headers without touching payloads. Only the first JSON chunk describes the asset. */
+	cgltf_size offset = header;
+	cgltf_size count = 0;
+	cgltf_glb_chunk json = { 0, 0, 0, NULL };
+	while (offset < length)
 	{
-		return cgltf_result_data_too_short;
+		cgltf_glb_chunk chunk;
+		cgltf_result result = cgltf_read_chunk(bytes, (cgltf_size)length, version, &offset, &chunk);
+		if (result != cgltf_result_success) return result;
+		if (version == 2 && ((chunk.type == GlbMagicJsonChunk) != (count == 0) ||
+			(chunk.type == GlbMagicBinChunk && count != 1))) return cgltf_result_unknown_format;
+		if (!json.data && chunk.type == GlbMagicJsonChunk) json = chunk;
+		++count;
 	}
+	if (!json.data || json.encoding) return cgltf_result_unknown_format;
 
-	const uint8_t* json_chunk = ptr + GlbHeaderSize;
-
-	if (GlbHeaderSize + GlbChunkHeaderSize > size)
+	cgltf_data* parsed = NULL;
+	cgltf_result result = cgltf_parse_json(&fixed_options, (const uint8_t*)json.data, json.size, &parsed);
+	if (result != cgltf_result_success) return result;
+	parsed->file_type = cgltf_file_type_glb;
+	parsed->glb_version = version;
+	parsed->chunks = (cgltf_glb_chunk*)cgltf_calloc(&fixed_options, sizeof(cgltf_glb_chunk), count);
+	if (!parsed->chunks)
 	{
-		return cgltf_result_data_too_short;
+		cgltf_free(parsed);
+		return cgltf_result_out_of_memory;
 	}
-
-	// JSON chunk: length
-	uint32_t json_length;
-	memcpy(&json_length, json_chunk, 4);
-	if (json_length > size - GlbHeaderSize - GlbChunkHeaderSize)
+	parsed->chunks_count = count;
+	offset = header;
+	for (cgltf_size i = 0; i < count; ++i)
 	{
-		return cgltf_result_data_too_short;
-	}
-
-	// JSON chunk: magic
-	memcpy(&tmp, json_chunk + 4, 4);
-	if (tmp != GlbMagicJsonChunk)
-	{
-		return cgltf_result_unknown_format;
-	}
-
-	json_chunk += GlbChunkHeaderSize;
-
-	const void* bin = NULL;
-	cgltf_size bin_size = 0;
-
-	if (GlbChunkHeaderSize <= size - GlbHeaderSize - GlbChunkHeaderSize - json_length)
-	{
-		// We can read another chunk
-		const uint8_t* bin_chunk = json_chunk + json_length;
-
-		// Bin chunk: length
-		uint32_t bin_length;
-		memcpy(&bin_length, bin_chunk, 4);
-		if (bin_length > size - GlbHeaderSize - GlbChunkHeaderSize - json_length - GlbChunkHeaderSize)
+		result = cgltf_read_chunk(bytes, (cgltf_size)length, version, &offset, &parsed->chunks[i]);
+		if (result != cgltf_result_success)
 		{
-			return cgltf_result_data_too_short;
+			cgltf_free(parsed);
+			return result;
 		}
-
-		// Bin chunk: magic
-		memcpy(&tmp, bin_chunk + 4, 4);
-		if (tmp != GlbMagicBinChunk)
-		{
-			return cgltf_result_unknown_format;
-		}
-
-		bin_chunk += GlbChunkHeaderSize;
-
-		bin = bin_chunk;
-		bin_size = bin_length;
 	}
 
-	cgltf_result json_result = cgltf_parse_json(&fixed_options, json_chunk, json_length, out_data);
-	if (json_result != cgltf_result_success)
+	/* Only the original JSON/BIN layout provides an implicit first buffer. */
+	if (count > 1 && parsed->chunks[0].type == GlbMagicJsonChunk &&
+		parsed->chunks[1].type == GlbMagicBinChunk && !parsed->chunks[1].encoding)
 	{
-		return json_result;
+		parsed->bin = parsed->chunks[1].data;
+		parsed->bin_size = parsed->chunks[1].size;
 	}
-
-	(*out_data)->file_type = cgltf_file_type_glb;
-	(*out_data)->bin = bin;
-	(*out_data)->bin_size = bin_size;
-
+	*out_data = parsed;
 	return cgltf_result_success;
 }
 
@@ -1622,6 +1649,31 @@ cgltf_size cgltf_decode_uri(char* uri)
 	return write - uri;
 }
 
+static cgltf_result cgltf_validate_chunk_references(const cgltf_data* data)
+{
+	for (cgltf_size i = 0; i < data->buffers_count; ++i)
+	{
+		const cgltf_buffer* buffer = &data->buffers[i];
+		if (buffer->has_chunk)
+		{
+			if (buffer->uri || buffer->chunk >= data->chunks_count) return cgltf_result_invalid_gltf;
+			const cgltf_glb_chunk* chunk = &data->chunks[buffer->chunk];
+			if (chunk->encoding) return cgltf_result_unknown_format;
+			if (chunk->size < buffer->size) return cgltf_result_data_too_short;
+		}
+		else if (!buffer->uri && i == 0 && data->bin)
+		{
+			if (data->bin_size < buffer->size) return cgltf_result_data_too_short;
+		}
+		else if (data->glb_version && !buffer->uri && !buffer->extensions_count &&
+			(i == 0 || data->asset.authored_version.minor >= 1))
+		{
+			return cgltf_result_invalid_gltf;
+		}
+	}
+	return cgltf_result_success;
+}
+
 cgltf_result cgltf_load_buffers(const cgltf_options* options, cgltf_data* data, const char* gltf_path)
 {
 	if (options == NULL)
@@ -1629,21 +1681,18 @@ cgltf_result cgltf_load_buffers(const cgltf_options* options, cgltf_data* data, 
 		return cgltf_result_invalid_options;
 	}
 
-	if (data->buffers_count && data->buffers[0].data == NULL && data->buffers[0].uri == NULL && data->bin)
-	{
-		if (data->bin_size < data->buffers[0].size)
-		{
-			return cgltf_result_data_too_short;
-		}
-
-		data->buffers[0].data = (void*)data->bin;
-		data->buffers[0].data_free_method = cgltf_data_free_method_none;
-	}
+	cgltf_result result = cgltf_validate_chunk_references(data);
+	if (result != cgltf_result_success) return result;
 
 	for (cgltf_size i = 0; i < data->buffers_count; ++i)
 	{
-		if (data->buffers[i].data)
+		cgltf_buffer* buffer = &data->buffers[i];
+		if (buffer->data) continue;
+
+		if (buffer->has_chunk || (i == 0 && !buffer->uri && data->bin))
 		{
+			buffer->data = (void*)(buffer->has_chunk ? data->chunks[buffer->chunk].data : data->bin);
+			buffer->data_free_method = cgltf_data_free_method_none;
 			continue;
 		}
 
@@ -1955,6 +2004,9 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 
 cgltf_result cgltf_validate(cgltf_data* data)
 {
+	cgltf_result chunks = cgltf_validate_chunk_references(data);
+	if (chunks != cgltf_result_success) return chunks;
+
 	cgltf_result promotions = cgltf_validate_promotions(data);
 	if (promotions != cgltf_result_success) return promotions;
 
@@ -2530,6 +2582,7 @@ void cgltf_free(cgltf_data* data)
 
 	file_release(&data->memory, &data->file, data->file_data, data->file_size);
 
+	data->memory.free_func(data->memory.user_data, data->chunks);
 	data->memory.free_func(data->memory.user_data, data);
 }
 
@@ -3227,7 +3280,7 @@ static int cgltf_json_to_index(const jsmntok_t* tok, const uint8_t* json_chunk, 
 {
 	CGLTF_CHECK_TOKTYPE(*tok, JSMN_PRIMITIVE);
 	cgltf_size index = 0;
-	for (int j = (int)tok->start; j < (int)tok->end; ++j)
+	for (ptrdiff_t j = tok->start; j < tok->end; ++j)
 	{
 		unsigned int digit = json_chunk[j] - '0';
 		/* Reserve space for the +1 encoding in CGLTF_PTRINDEX. */
@@ -3316,7 +3369,7 @@ static int cgltf_parse_json_string(cgltf_options* options, jsmntok_t const* toke
 	{
 		return CGLTF_ERROR_JSON;
 	}
-	int size = (int)(tokens[i].end - tokens[i].start);
+	cgltf_size size = (cgltf_size)(tokens[i].end - tokens[i].start);
 	char* result = (char*)options->memory.alloc_func(options->memory.user_data, size + 1);
 	if (!result)
 	{
@@ -5876,7 +5929,7 @@ static int cgltf_parse_json_buffer_views(cgltf_options* options, jsmntok_t const
 	return i;
 }
 
-static int cgltf_parse_json_buffer(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_buffer* out_buffer)
+static int cgltf_parse_json_buffer(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_buffer* out_buffer, const cgltf_asset* asset)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
 
@@ -5897,6 +5950,13 @@ static int cgltf_parse_json_buffer(cgltf_options* options, jsmntok_t const* toke
 			out_buffer->size =
 					cgltf_json_to_size(tokens+i, json_chunk);
 			++i;
+		}
+		else if (asset->authored_version.minor >= 1 && cgltf_json_strcmp(tokens+i, json_chunk, "chunk") == 0)
+		{
+			int result = cgltf_json_to_index(tokens + i + 1, json_chunk, &out_buffer->chunk);
+			if (result < 0) return result;
+			out_buffer->has_chunk = 1;
+			i += 2;
 		}
 		else if (cgltf_json_strcmp(tokens+i, json_chunk, "uri") == 0)
 		{
@@ -5934,7 +5994,7 @@ static int cgltf_parse_json_buffers(cgltf_options* options, jsmntok_t const* tok
 
 	for (cgltf_size j = 0; j < out_data->buffers_count; ++j)
 	{
-		i = cgltf_parse_json_buffer(options, tokens, i, json_chunk, &out_data->buffers[j]);
+		i = cgltf_parse_json_buffer(options, tokens, i, json_chunk, &out_data->buffers[j], &out_data->asset);
 		if (i < 0)
 		{
 			return i;
