@@ -72,6 +72,11 @@ Below is a checklist of glTF features and their current level of support.
 - [x] Binary (.glb)
 - [x] 64-bit GLBv3 containers (draft glTF 2.1)
 
+#### External Assets (draft glTF 2.1)
+- [x] File references via local URIs, data URLs, and buffer views
+- [x] File aliases for buffers, images, and nested file references
+- [x] External asset instances attached to nodes
+
 #### Buffer Storage
 - [x] External references (`buffer.uri`)
 - [x] Explicit GLB chunk references (`buffer.chunk`, draft glTF 2.1)

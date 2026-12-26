@@ -720,6 +720,37 @@ typedef struct cgltf_light {
 	cgltf_extras extras;
 } cgltf_light;
 
+typedef struct cgltf_file_alias
+{
+	char* alias;
+	struct cgltf_file* file;
+	cgltf_extras extras;
+	cgltf_size extensions_count;
+	cgltf_extension* extensions;
+} cgltf_file_alias;
+
+typedef struct cgltf_file
+{
+	char* name;
+	char* uri;
+	char* mime_type;
+	cgltf_buffer_view* buffer_view;
+	cgltf_file_alias* aliases;
+	cgltf_size aliases_count;
+	cgltf_extras extras;
+	cgltf_size extensions_count;
+	cgltf_extension* extensions;
+} cgltf_file;
+
+typedef struct cgltf_external_asset
+{
+	char* name;
+	cgltf_file* file;
+	cgltf_extras extras;
+	cgltf_size extensions_count;
+	cgltf_extension* extensions;
+} cgltf_external_asset;
+
 typedef struct cgltf_bounding_volume
 {
 	struct cgltf_shape* shape;
@@ -733,6 +764,7 @@ typedef struct cgltf_bounding_volume
 
 struct cgltf_node {
 	char* name;
+	cgltf_external_asset* external_asset;
 	cgltf_bounding_volume* bounding_volume;
 	cgltf_node* parent;
 	cgltf_node** children;
@@ -889,6 +921,11 @@ typedef struct cgltf_data
 	cgltf_size file_size;
 
 	cgltf_asset asset;
+
+	cgltf_file* files;
+	cgltf_size files_count;
+	cgltf_external_asset* external_assets;
+	cgltf_size external_assets_count;
 
 	cgltf_mesh* meshes;
 	cgltf_size meshes_count;
@@ -1651,6 +1688,15 @@ cgltf_size cgltf_decode_uri(char* uri)
 
 static cgltf_result cgltf_validate_chunk_references(const cgltf_data* data)
 {
+	for (cgltf_size i = 0; i < data->files_count; ++i)
+	{
+		const cgltf_buffer_view* view = data->files[i].buffer_view;
+		if (!view) continue;
+		const cgltf_buffer* buffer = view->buffer;
+		if (view->offset > buffer->size || view->size > buffer->size - view->offset) return cgltf_result_data_too_short;
+		if (buffer->has_chunk && buffer->chunk < data->chunks_count && data->chunks[buffer->chunk].data == data->json)
+			return cgltf_result_invalid_gltf;
+	}
 	for (cgltf_size i = 0; i < data->buffers_count; ++i)
 	{
 		const cgltf_buffer* buffer = &data->buffers[i];
@@ -2560,6 +2606,33 @@ void cgltf_free(cgltf_data* data)
 		cgltf_free_extensions(data, shape->parameters_extensions, shape->parameters_extensions_count);
 	}
 	data->memory.free_func(data->memory.user_data, data->shapes);
+
+	for (cgltf_size i = 0; i < data->files_count; ++i)
+	{
+		cgltf_file* file = &data->files[i];
+		for (cgltf_size j = 0; j < file->aliases_count; ++j)
+		{
+			cgltf_file_alias* alias = &file->aliases[j];
+			data->memory.free_func(data->memory.user_data, alias->alias);
+			cgltf_free_extras(data, &alias->extras);
+			cgltf_free_extensions(data, alias->extensions, alias->extensions_count);
+		}
+		data->memory.free_func(data->memory.user_data, file->aliases);
+		data->memory.free_func(data->memory.user_data, file->name);
+		data->memory.free_func(data->memory.user_data, file->uri);
+		data->memory.free_func(data->memory.user_data, file->mime_type);
+		cgltf_free_extras(data, &file->extras);
+		cgltf_free_extensions(data, file->extensions, file->extensions_count);
+	}
+	data->memory.free_func(data->memory.user_data, data->files);
+	for (cgltf_size i = 0; i < data->external_assets_count; ++i)
+	{
+		cgltf_external_asset* asset = &data->external_assets[i];
+		data->memory.free_func(data->memory.user_data, asset->name);
+		cgltf_free_extras(data, &asset->extras);
+		cgltf_free_extensions(data, asset->extensions, asset->extensions_count);
+	}
+	data->memory.free_func(data->memory.user_data, data->external_assets);
 
 	cgltf_free_unique_ids(data);
 
@@ -6620,6 +6693,14 @@ static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens
 		{
 			i = cgltf_parse_json_string(options, tokens, i + 1, json_chunk, &out_node->name);
 		}
+		else if (asset->authored_version.minor >= 1 && cgltf_json_strcmp(tokens + i, json_chunk, "externalAsset") == 0)
+		{
+			cgltf_size index;
+			int result = cgltf_json_to_index(tokens + i + 1, json_chunk, &index);
+			if (result < 0) return result;
+			out_node->external_asset = CGLTF_PTRINDEX(cgltf_external_asset, index);
+			i += 2;
+		}
 		else if (asset->authored_version.minor >= 1 && cgltf_json_strcmp(tokens + i, json_chunk, "boundingVolume") == 0)
 		{
 			if (out_node->bounding_volume) return CGLTF_ERROR_JSON;
@@ -7674,6 +7755,116 @@ static int cgltf_parse_json_unique_ids(cgltf_options* options, jsmntok_t const* 
 	return i;
 }
 
+static int cgltf_parse_json_file_alias(cgltf_options* options, const jsmntok_t* tokens, int i, const uint8_t* json_chunk, cgltf_file_alias* out)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int count = tokens[i++].size;
+	for (int j = 0; j < count; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		if (cgltf_json_strcmp(tokens + i, json_chunk, "alias") == 0)
+		{
+			i = cgltf_parse_json_uri(options, tokens, i + 1, json_chunk, &out->alias);
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "file") == 0)
+		{
+			cgltf_size index;
+			int result = cgltf_json_to_index(tokens + i + 1, json_chunk, &index);
+			if (result < 0) return result;
+			out->file = CGLTF_PTRINDEX(cgltf_file, index);
+			i += 2;
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "extras") == 0)
+			i = cgltf_parse_json_extras(options, tokens, i + 1, json_chunk, &out->extras);
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "extensions") == 0)
+			i = cgltf_parse_json_unprocessed_extensions(options, tokens, i, json_chunk, &out->extensions_count, &out->extensions);
+		else
+			i = cgltf_skip_json(tokens, i + 1);
+		if (i < 0) return i;
+	}
+	if (!out->alias) return CGLTF_ERROR_JSON;
+	return i;
+}
+
+static int cgltf_parse_json_file(cgltf_options* options, const jsmntok_t* tokens, int i, const uint8_t* json_chunk, cgltf_file* out)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int count = tokens[i++].size;
+	for (int j = 0; j < count; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		if (cgltf_json_strcmp(tokens + i, json_chunk, "name") == 0)
+		{
+			i = cgltf_parse_json_string(options, tokens, i + 1, json_chunk, &out->name);
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "uri") == 0)
+		{
+			i = cgltf_parse_json_uri(options, tokens, i + 1, json_chunk, &out->uri);
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "mimeType") == 0)
+		{
+			i = cgltf_parse_json_uri(options, tokens, i + 1, json_chunk, &out->mime_type);
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "bufferView") == 0)
+		{
+			cgltf_size index;
+			int result = cgltf_json_to_index(tokens + i + 1, json_chunk, &index);
+			if (result < 0) return result;
+			out->buffer_view = CGLTF_PTRINDEX(cgltf_buffer_view, index);
+			i += 2;
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "aliases") == 0)
+		{
+			i = cgltf_parse_json_array(options, tokens, i + 1, json_chunk, sizeof(cgltf_file_alias), (void**)&out->aliases, &out->aliases_count);
+			if (i < 0) return i;
+			for (cgltf_size k = 0; k < out->aliases_count; ++k)
+			{
+				i = cgltf_parse_json_file_alias(options, tokens, i, json_chunk, &out->aliases[k]);
+				if (i < 0) return i;
+			}
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "extras") == 0)
+			i = cgltf_parse_json_extras(options, tokens, i + 1, json_chunk, &out->extras);
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "extensions") == 0)
+			i = cgltf_parse_json_unprocessed_extensions(options, tokens, i, json_chunk, &out->extensions_count, &out->extensions);
+		else
+			i = cgltf_skip_json(tokens, i + 1);
+		if (i < 0) return i;
+	}
+	if (!out->mime_type || !*out->mime_type || (!!out->uri == !!out->buffer_view)) return CGLTF_ERROR_JSON;
+	return i;
+}
+
+static int cgltf_parse_json_external_asset(cgltf_options* options, const jsmntok_t* tokens, int i, const uint8_t* json_chunk, cgltf_external_asset* out)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int count = tokens[i++].size;
+	for (int j = 0; j < count; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		if (cgltf_json_strcmp(tokens + i, json_chunk, "name") == 0)
+		{
+			i = cgltf_parse_json_string(options, tokens, i + 1, json_chunk, &out->name);
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "file") == 0)
+		{
+			cgltf_size index;
+			int result = cgltf_json_to_index(tokens + i + 1, json_chunk, &index);
+			if (result < 0) return result;
+			out->file = CGLTF_PTRINDEX(cgltf_file, index);
+			i += 2;
+		}
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "extras") == 0)
+			i = cgltf_parse_json_extras(options, tokens, i + 1, json_chunk, &out->extras);
+		else if (cgltf_json_strcmp(tokens + i, json_chunk, "extensions") == 0)
+			i = cgltf_parse_json_unprocessed_extensions(options, tokens, i, json_chunk, &out->extensions_count, &out->extensions);
+		else
+			i = cgltf_skip_json(tokens, i + 1);
+		if (i < 0) return i;
+	}
+	return i;
+}
+
 static int cgltf_parse_json_root(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_data* out_data)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
@@ -7759,6 +7950,26 @@ static int cgltf_parse_json_root(cgltf_options* options, jsmntok_t const* tokens
 		else if (cgltf_json_strcmp(tokens + i, json_chunk, "animations") == 0)
 		{
 			i = cgltf_parse_json_animations(options, tokens, i + 1, json_chunk, out_data);
+		}
+		else if (out_data->asset.authored_version.minor >= 1 && cgltf_json_strcmp(tokens + i, json_chunk, "files") == 0)
+		{
+			i = cgltf_parse_json_array(options, tokens, i + 1, json_chunk, sizeof(cgltf_file), (void**)&out_data->files, &out_data->files_count);
+			if (i < 0) return i;
+			for (cgltf_size k = 0; k < out_data->files_count; ++k)
+			{
+				i = cgltf_parse_json_file(options, tokens, i, json_chunk, &out_data->files[k]);
+				if (i < 0) return i;
+			}
+		}
+		else if (out_data->asset.authored_version.minor >= 1 && cgltf_json_strcmp(tokens + i, json_chunk, "externalAssets") == 0)
+		{
+			i = cgltf_parse_json_array(options, tokens, i + 1, json_chunk, sizeof(cgltf_external_asset), (void**)&out_data->external_assets, &out_data->external_assets_count);
+			if (i < 0) return i;
+			for (cgltf_size k = 0; k < out_data->external_assets_count; ++k)
+			{
+				i = cgltf_parse_json_external_asset(options, tokens, i, json_chunk, &out_data->external_assets[k]);
+				if (i < 0) return i;
+			}
 		}
 		else if (out_data->asset.authored_version.minor >= 1 && cgltf_json_strcmp(tokens + i, json_chunk, "shapes") == 0)
 		{
@@ -7986,8 +8197,30 @@ cgltf_result cgltf_parse_json(cgltf_options* options, const uint8_t* json_chunk,
 	return cgltf_result_success;
 }
 
+static cgltf_bool cgltf_file_is_asset(const cgltf_file* file)
+{
+	return strcmp(file->mime_type, "model/gltf+json") == 0 || strcmp(file->mime_type, "model/gltf-binary") == 0;
+}
+
 static int cgltf_fixup_pointers(cgltf_data* data)
 {
+	for (cgltf_size i = 0; i < data->files_count; ++i)
+	{
+		cgltf_file* file = &data->files[i];
+		CGLTF_PTRFIXUP(file->buffer_view, data->buffer_views, data->buffer_views_count);
+		if (file->aliases_count && !cgltf_file_is_asset(file) && !file->extensions_count) return CGLTF_ERROR_JSON;
+		for (cgltf_size j = 0; j < file->aliases_count; ++j)
+		{
+			CGLTF_PTRFIXUP_REQ(file->aliases[j].file, data->files, data->files_count);
+		}
+	}
+	for (cgltf_size i = 0; i < data->external_assets_count; ++i)
+	{
+		cgltf_external_asset* asset = &data->external_assets[i];
+		CGLTF_PTRFIXUP_REQ(asset->file, data->files, data->files_count);
+		if (!cgltf_file_is_asset(asset->file)) return CGLTF_ERROR_JSON;
+	}
+
 	for (cgltf_size i = 0; i < data->shapes_count; ++i)
 	{
 		cgltf_shape* shape = &data->shapes[i];
@@ -8149,6 +8382,7 @@ static int cgltf_fixup_pointers(cgltf_data* data)
 			if (volume->shape->type != cgltf_shape_type_box && volume->shape->type != cgltf_shape_type_sphere)
 				return CGLTF_ERROR_JSON;
 		}
+		CGLTF_PTRFIXUP(data->nodes[i].external_asset, data->external_assets, data->external_assets_count);
 		CGLTF_PTRFIXUP(data->nodes[i].camera, data->cameras, data->cameras_count);
 		CGLTF_PTRFIXUP(data->nodes[i].light, data->lights, data->lights_count);
 

@@ -135,9 +135,10 @@ typedef void (^GLTFAssetLoadingHandler)(float progress, GLTFAssetStatus status, 
 
 typedef BOOL (^GLTFFilterPredicate)(GLTFObject *entry, NSString *identifier, BOOL *stop);
 
-@class GLTFAccessor, GLTFAnimation, GLTFBuffer, GLTFBufferView, GLTFCamera, GLTFImage, GLTFLight;
-@class GLTFMaterial, GLTFMaterialMapping, GLTFMaterialVariant, GLTFMesh, GLTFNode, GLTFPrimitive;
-@class GLTFScene, GLTFShape, GLTFSkin, GLTFTexture, GLTFTextureSampler, GLTFUniqueID;
+@class GLTFAccessor, GLTFAnimation, GLTFBuffer, GLTFBufferView, GLTFCamera, GLTFExternalAsset;
+@class GLTFImage, GLTFFile, GLTFLight, GLTFMaterial, GLTFMaterialMapping, GLTFMaterialVariant;
+@class GLTFMesh, GLTFNode, GLTFPrimitive, GLTFScene, GLTFShape, GLTFSkin, GLTFTexture;
+@class GLTFTextureSampler, GLTFUniqueID;
 
 @protocol GLTFDracoMeshDecompressor
 + (GLTFPrimitive *)newPrimitiveForCompressedBufferView:(GLTFBufferView *)bufferView
@@ -177,6 +178,8 @@ GLTFKIT2_EXPORT
 @property (nonatomic, copy) NSArray<NSString *> *extensionsRequired;
 @property (nonatomic, copy) NSDictionary<NSString *, id> *rootExtensions;
 @property (nonatomic, copy) id rootExtras;
+@property (nonatomic, copy) NSArray<GLTFFile *> *files;
+@property (nonatomic, copy) NSArray<GLTFExternalAsset *> *externalAssets;
 @property (nonatomic, copy) NSArray<GLTFAccessor *> *accessors;
 @property (nonatomic, copy) NSArray<GLTFAnimation *> *animations;
 @property (nonatomic, copy) NSArray<GLTFBuffer *> *buffers;
@@ -304,6 +307,28 @@ GLTFKIT2_EXPORT
 
 - (instancetype)init NS_UNAVAILABLE;
 
+@end
+
+/// A URI substitution scoped to the document described by the containing file.
+GLTFKIT2_EXPORT
+@interface GLTFFileAlias : GLTFObject
+@property (nonatomic, copy) NSString *alias;
+/// The containing asset owns the target file. Aliases can refer back to their own file.
+@property (nonatomic, weak) GLTFFile *file;
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFFile : GLTFObject
+@property (nonatomic, copy) NSString *mimeType;
+/// Original URI spelling after JSON decoding, before percent decoding or alias substitution.
+@property (nonatomic, nullable, copy) NSString *uri;
+@property (nonatomic, nullable, strong) GLTFBufferView *bufferView;
+@property (nonatomic, copy) NSArray<GLTFFileAlias *> *aliases;
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFExternalAsset : GLTFObject
+@property (nonatomic, strong) GLTFFile *file;
 @end
 
 GLTFKIT2_EXPORT
@@ -739,6 +764,8 @@ GLTFKIT2_EXPORT
 GLTFKIT2_EXPORT
 @interface GLTFNode : GLTFObject
 
+@property (nonatomic, nullable, strong) GLTFExternalAsset *externalAsset;
+@property (nonatomic, nullable, strong) GLTFAsset *externalAssetInstance;
 @property (nonatomic, nullable, strong) GLTFBoundingVolume *boundingVolume;
 @property (nonatomic, nullable, strong) GLTFCamera *camera;
 @property (nonatomic, nullable, strong) GLTFLight *light;

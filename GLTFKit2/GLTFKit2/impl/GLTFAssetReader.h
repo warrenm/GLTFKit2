@@ -6,6 +6,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface GLTFAssetReader : NSObject
 
+/// Constructs an asset that combines the resource tables for an asset and all transitively composed assets it references.
++ (GLTFAsset *)sceneResourcesForAsset:(GLTFAsset *)asset;
+
 + (void)loadAssetWithURL:(NSURL *)url
                  options:(NSDictionary<GLTFAssetLoadingOption, id> *)options
                  handler:(nullable GLTFAssetLoadingHandler)handler;

@@ -1,6 +1,7 @@
 
 #import "GLTFModelIO.h"
 #import "GLTFLogging.h"
+#import "GLTFAssetReader.h"
 #import "GLTFVertexAttributes.h"
 
 @interface MDLTextureFilter (GLTFCopyingExtensions)
@@ -376,6 +377,7 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
 
 + (instancetype)assetWithGLTFAsset:(GLTFAsset *)asset bufferAllocator:(id <MDLMeshBufferAllocator>)bufferAllocator
 {
+    asset = [GLTFAssetReader sceneResourcesForAsset:asset];
     if (bufferAllocator == nil) {
         bufferAllocator = [MDLMeshBufferDataAllocator new];
     }

@@ -15,6 +15,16 @@ static NSString *const GLTFExtensionEXTMeshoptCompression = @"EXT_meshopt_compre
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *countsForPrefixes;
 @end
 
+@interface GLTFPackageResource : NSObject
+@property (nonatomic, strong) GLTFFile *file;
+@property (nonatomic, strong) NSURL *url;
+@property (nonatomic, strong) NSURL *baseURL;
+@property (nonatomic, strong) NSData *data;
+@end
+
+@implementation GLTFPackageResource
+@end
+
 @interface GLTFAssetReader () {
     cgltf_data *gltf;
 }
@@ -22,6 +32,13 @@ static NSString *const GLTFExtensionEXTMeshoptCompression = @"EXT_meshopt_compre
 @property (nonatomic, nullable, strong) NSURL *assetURL;
 @property (nonatomic, nullable, strong) NSURL *assetDirectoryURL;
 @property (nonatomic, nullable, strong) NSString *lastAccessedPath;
+@property (nonatomic, weak) GLTFAssetReader *parentReader;
+@property (nonatomic, copy) NSDictionary<NSString *, GLTFPackageResource *> *aliases;
+@property (nonatomic, strong) NSMutableDictionary<NSUUID *, GLTFPackageResource *> *resources;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSData *> *aliasedBuffers;
+@property (nonatomic, strong) NSURL *documentURL;
+@property (nonatomic, strong) GLTFFile *embeddedFile;
+@property (nonatomic, copy) NSDictionary<GLTFAssetLoadingOption, id> *options;
 @property (nonatomic, strong) GLTFAsset *asset;
 @property (nonatomic, strong) GLTFUniqueNameGenerator *nameGenerator;
 @end
@@ -339,6 +356,34 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
 
 @implementation GLTFAssetReader
 
++ (GLTFAsset *)sceneResourcesForAsset:(GLTFAsset *)asset {
+    if (!asset.externalAssets.count) {
+        return asset;
+    }
+    NSMutableArray<GLTFAsset *> *documents = [NSMutableArray arrayWithObject:asset];
+    for (NSUInteger i = 0; i < documents.count; ++i) {
+        for (GLTFNode *node in documents[i].nodes) {
+            if (node.externalAssetInstance.defaultScene) [documents addObject:node.externalAssetInstance];
+        }
+    }
+    if (documents.count == 1) {
+        return asset;
+    }
+    GLTFAsset *resources = [GLTFAsset new];
+    resources.scenes = asset.scenes;
+    resources.defaultScene = asset.defaultScene;
+    resources.images = [documents valueForKeyPath:@"@unionOfArrays.images"];
+    resources.samplers = [documents valueForKeyPath:@"@unionOfArrays.samplers"];
+    resources.textures = [documents valueForKeyPath:@"@unionOfArrays.textures"];
+    resources.materials = [documents valueForKeyPath:@"@unionOfArrays.materials"];
+    resources.meshes = [documents valueForKeyPath:@"@unionOfArrays.meshes"];
+    resources.cameras = [documents valueForKeyPath:@"@unionOfArrays.cameras"];
+    resources.lights = [documents valueForKeyPath:@"@unionOfArrays.lights"];
+    resources.nodes = [documents valueForKeyPath:@"@unionOfArrays.nodes"];
+    resources.animations = [documents valueForKeyPath:@"@unionOfArrays.animations"];
+    return resources;
+}
+
 + (dispatch_queue_t)loaderQueue {
     static dispatch_once_t onceToken;
     static dispatch_queue_t _loaderQueue;
@@ -430,6 +475,7 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
                      options:(NSDictionary<GLTFAssetLoadingOption, id> *)options
                      handler:(nullable GLTFAssetLoadingHandler)handler
 {
+    self.options = options;
     self.assetURL = assetURL;
     self.assetDirectoryURL = options[GLTFAssetAssetDirectoryURLKey];
 
@@ -464,6 +510,17 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
             return;
         }
 
+        if (!self.embeddedFile && assetURL.isFileURL) {
+            self.documentURL = [NSURL fileURLWithPath:assetURL.path].URLByStandardizingPath.URLByResolvingSymlinksInPath;
+        }
+        for (GLTFAssetReader *ancestor = self.parentReader; ancestor; ancestor = ancestor.parentReader) {
+            if ([self.documentURL isEqual:ancestor.documentURL] ||
+                (self.embeddedFile && self.embeddedFile == ancestor.embeddedFile)) {
+                handler(1.0, GLTFAssetStatusError, nil, GLTFErrorForCGLTFStatus(cgltf_result_invalid_gltf, nil), &stop);
+                return;
+            }
+        }
+
         cgltf_options parseOptions = {0};
         parseOptions.file.read = self.assetDirectoryURL ? GLTFReadFileSecurityScoped : GLTFReadFile;
         parseOptions.file.user_data = (__bridge void *)self;
@@ -476,6 +533,11 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
             NSError *error = GLTFErrorForCGLTFStatus(result, self.lastAccessedPath);
             handler(1.0, GLTFAssetStatusError, nil, error, &stop);
         } else {
+            NSError *aliasError = nil;
+            if (![self resolveBufferAliases:&aliasError]) {
+                handler(1.0, GLTFAssetStatusError, nil, aliasError, &stop);
+                return;
+            }
             result = cgltf_load_buffers(&parseOptions, gltf, assetURL.fileSystemRepresentation);
             if (result != cgltf_result_success) {
                 NSError *error = GLTFErrorForCGLTFStatus(result, self.lastAccessedPath);
@@ -503,12 +565,156 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     }
 }
 
+- (void)convertFileReferences {
+    NSMutableArray<GLTFFile *> *files = [NSMutableArray arrayWithCapacity:gltf->files_count];
+    for (cgltf_size i = 0; i < gltf->files_count; ++i) {
+        cgltf_file *f = &gltf->files[i];
+        GLTFFile *file = [GLTFFile new];
+        if (f->name) file.name = GLTFUnescapeJSONString(f->name);
+        file.mimeType = [NSString stringWithUTF8String:f->mime_type];
+        if (f->uri) file.uri = [NSString stringWithUTF8String:f->uri];
+        if (f->buffer_view) file.bufferView = self.asset.bufferViews[f->buffer_view - gltf->buffer_views];
+        file.extensions = GLTFConvertExtensions(f->extensions, f->extensions_count, nil);
+        file.extras = GLTFObjectFromExtras(gltf->json, f->extras, nil);
+        [files addObject:file];
+    }
+    // Alias targets can appear later in the file table.
+    for (cgltf_size i = 0; i < gltf->files_count; ++i) {
+        cgltf_file *f = &gltf->files[i];
+        NSMutableArray *aliases = [NSMutableArray arrayWithCapacity:f->aliases_count];
+        for (cgltf_size j = 0; j < f->aliases_count; ++j) {
+            cgltf_file_alias *a = &f->aliases[j];
+            GLTFFileAlias *alias = [GLTFFileAlias new];
+            alias.alias = [NSString stringWithUTF8String:a->alias];
+            alias.file = files[a->file - gltf->files];
+            alias.extensions = GLTFConvertExtensions(a->extensions, a->extensions_count, nil);
+            alias.extras = GLTFObjectFromExtras(gltf->json, a->extras, nil);
+            [aliases addObject:alias];
+        }
+        files[i].aliases = aliases;
+    }
+    self.asset.files = files;
+    if (files.count) self.resources = [NSMutableDictionary dictionaryWithCapacity:files.count];
+    for (GLTFFile *file in files) {
+        GLTFPackageResource *resource = [self aliasForURI:file.uri];
+        if (!resource) {
+            resource = [GLTFPackageResource new];
+            resource.file = file;
+            if (file.uri) resource.url = [NSURL URLWithString:file.uri relativeToURL:self.assetURL].absoluteURL;
+            BOOL embedded = file.bufferView || [resource.url.scheme isEqualToString:@"data"];
+            resource.baseURL = embedded ? self.assetURL : resource.url;
+        }
+        self.resources[file.identifier] = resource;
+    }
+    NSMutableArray *assets = [NSMutableArray arrayWithCapacity:gltf->external_assets_count];
+    for (cgltf_size i = 0; i < gltf->external_assets_count; ++i) {
+        cgltf_external_asset *a = &gltf->external_assets[i];
+        GLTFExternalAsset *external = [GLTFExternalAsset new];
+        external.file = files[a->file - gltf->files];
+        if (a->name) external.name = GLTFUnescapeJSONString(a->name);
+        external.extensions = GLTFConvertExtensions(a->extensions, a->extensions_count, nil);
+        external.extras = GLTFObjectFromExtras(gltf->json, a->extras, nil);
+        [assets addObject:external];
+    }
+    self.asset.externalAssets = assets;
+}
+
+- (GLTFPackageResource *)aliasForURI:(NSString *)uri {
+    if (!uri || [uri hasPrefix:@"data:"]) return nil;
+    return self.aliases[uri];
+}
+
+- (NSData *)readResource:(GLTFPackageResource *)resource error:(NSError **)error {
+    if (resource.data) return resource.data;
+    GLTFBufferView *view = resource.file.bufferView;
+    NSURL *url = resource.url;
+    if (view) {
+        NSData *storage = view.buffer.data;
+        if (!storage || view.offset > storage.length || view.length > storage.length - view.offset) {
+            *error = GLTFErrorForCGLTFStatus(cgltf_result_data_too_short, nil);
+            return nil;
+        }
+        resource.data = [[NSData alloc] initWithBytesNoCopy:(uint8_t *)storage.bytes + view.offset
+                                                    length:view.length
+                                               deallocator:^(void *bytes, NSUInteger length) {
+            (void)storage;
+        }];
+        return resource.data;
+    }
+    if (!url.isFileURL && ![url.scheme isEqualToString:@"data"]) {
+        *error = GLTFErrorForCGLTFStatus(cgltf_result_file_not_found, resource.file.uri);
+        return nil;
+    }
+    BOOL scoped = [self.assetDirectoryURL startAccessingSecurityScopedResource];
+    @try {
+        resource.data = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:error];
+        return resource.data;
+    } @finally {
+        if (scoped) [self.assetDirectoryURL stopAccessingSecurityScopedResource];
+    }
+}
+
+- (BOOL)resolveBufferAliases:(NSError **)error {
+    if (!self.aliases.count) return YES;
+    self.aliasedBuffers = [NSMutableDictionary dictionary];
+    for (cgltf_size i = 0; i < gltf->buffers_count; ++i) {
+        cgltf_buffer *buffer = &gltf->buffers[i];
+        if (!buffer->uri) continue;
+        GLTFPackageResource *target = [self aliasForURI:[NSString stringWithUTF8String:buffer->uri]];
+        if (!target) continue;
+        NSData *bytes = [self readResource:target error:error];
+        if (!bytes) return NO;
+        if (bytes.length < buffer->size) {
+            *error = GLTFErrorForCGLTFStatus(cgltf_result_data_too_short, target.file.uri);
+            return NO;
+        }
+        if (bytes.length > buffer->size) bytes = [bytes subdataWithRange:NSMakeRange(0, buffer->size)];
+        self.aliasedBuffers[@(i)] = bytes;
+        buffer->data = (void *)bytes.bytes;
+        buffer->data_free_method = cgltf_data_free_method_none;
+    }
+    return YES;
+}
+
+- (BOOL)instantiateExternalAssets:(NSError **)error {
+    for (GLTFNode *node in self.asset.nodes) {
+        GLTFFile *file = node.externalAsset.file;
+        if (!file) continue;
+        GLTFPackageResource *resource = self.resources[file.identifier];
+        NSData *bytes = [self readResource:resource error:error];
+        if (!bytes) return NO;
+        GLTFAssetReader *child = [GLTFAssetReader new];
+        child.parentReader = self;
+        NSMutableDictionary *aliases = [NSMutableDictionary dictionary];
+        // Aliases are local to the instantiated document, even when its bytes were redirected.
+        for (GLTFFileAlias *alias in file.aliases) aliases[alias.alias] = self.resources[alias.file.identifier];
+        child.aliases = aliases;
+        if (resource.file.bufferView || [resource.url.scheme isEqualToString:@"data"]) child.embeddedFile = resource.file;
+        __block NSError *failure = nil;
+        [child syncLoadAssetWithURL:resource.baseURL data:bytes options:self.options handler:^(float progress, GLTFAssetStatus status,
+                GLTFAsset *instance, NSError *loadError, BOOL *stop) {
+            failure = loadError;
+            node.externalAssetInstance = instance;
+        }];
+        if (!node.externalAssetInstance) {
+            *error = failure;
+            return NO;
+        }
+        NSArray *roots = node.externalAssetInstance.defaultScene.nodes;
+        if (roots.count) node.childNodes = [node.childNodes arrayByAddingObjectsFromArray:roots];
+    }
+    return YES;
+}
+
 - (NSArray *)convertBuffers:(NSData *)source {
     NSMutableArray *buffers = [NSMutableArray arrayWithCapacity:gltf->buffers_count];
     for (int i = 0; i < gltf->buffers_count; ++i) {
         cgltf_buffer *b = gltf->buffers + i;
         GLTFBuffer *buffer = nil;
-        if (b->data && gltf->glb_version && b->data_free_method == cgltf_data_free_method_none) {
+        NSData *aliased = self.aliasedBuffers[@(i)];
+        if (aliased) {
+            buffer = [[GLTFBuffer alloc] initWithData:aliased];
+        } else if (b->data && gltf->glb_version && b->data_free_method == cgltf_data_free_method_none) {
             // Keep the container alive for as long as any slice of its mapped bytes is in use.
             NSData *slice = [[NSData alloc] initWithBytesNoCopy:b->data length:b->size deallocator:^(void *bytes, NSUInteger length) {
                 (void)source;
@@ -708,7 +914,14 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         } else {
             assert(img->uri);
             NSString *uri = [NSString stringWithUTF8String:img->uri];
-            if ([uri hasPrefix:@"data:"]) {
+            GLTFPackageResource *target = [self aliasForURI:uri];
+            if (target) {
+                if (target.file.bufferView) {
+                    image = [[GLTFImage alloc] initWithBufferView:target.file.bufferView mimeType:target.file.mimeType];
+                } else {
+                    image = [[GLTFImage alloc] initWithURI:target.url];
+                }
+            } else if ([uri hasPrefix:@"data:"]) {
                 image = [[GLTFImage alloc] initWithURI:[NSURL URLWithString:uri]];
             } else {
                 NSURL *baseURI = [self.asset.url URLByDeletingLastPathComponent];
@@ -1229,6 +1442,9 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     for (int i = 0; i < gltf->nodes_count; ++i) {
         cgltf_node *n = gltf->nodes + i;
         GLTFNode *node = [GLTFNode new];
+        if (n->external_asset) {
+            node.externalAsset = self.asset.externalAssets[n->external_asset - gltf->external_assets];
+        }
         node.hoverable = n->hoverable;
         node.selectable = n->selectable;
         if (n->bounding_volume) {
@@ -1536,6 +1752,7 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     self.asset.extras = GLTFObjectFromExtras(gltf->json, meta->extras, nil);
     self.asset.buffers = [self convertBuffers:source];
     self.asset.bufferViews = [self convertBufferViews];
+    [self convertFileReferences];
     self.asset.accessors = [self convertAccessors];
     self.asset.samplers = [self convertTextureSamplers];
     self.asset.images = [self convertImages];
@@ -1570,10 +1787,10 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
         size_t sceneIndex = cgltf_scene_index(gltf, gltf->scene);
         GLTFScene *scene = self.asset.scenes[sceneIndex];
         self.asset.defaultScene = scene;
-    } else {
+    } else if (!self.parentReader) {
         self.asset.defaultScene = self.asset.scenes.firstObject;
     }
-    return YES;
+    return [self instantiateExternalAssets:error];
 }
 
 @end

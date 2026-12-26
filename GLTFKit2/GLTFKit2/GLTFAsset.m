@@ -440,6 +440,8 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
         _animations = @[];
         _buffers = @[];
         _bufferViews = @[];
+        _files = @[];
+        _externalAssets = @[];
         _shapes = @[];
         _cameras = @[];
         _images = @[];
@@ -543,6 +545,23 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
     return self;
 }
 
+@end
+
+@implementation GLTFFileAlias
+@end
+
+@implementation GLTFFile
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _aliases = @[];
+    }
+    return self;
+}
+
+@end
+
+@implementation GLTFExternalAsset
 @end
 
 @implementation GLTFBuffer

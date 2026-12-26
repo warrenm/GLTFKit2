@@ -262,13 +262,12 @@ static void cgltf_write_escaped_string(cgltf_write_context* context, const char*
 	CGLTF_SPRINTF("%s\"", start);
 }
 
-// Unlike ordinary cgltf strings, URIs have already been JSON-decoded.
-static void cgltf_write_uri(cgltf_write_context* context, const char* uri)
+static void cgltf_write_decoded_string(cgltf_write_context* context, const char* key, const char* value)
 {
-	if (!uri) return;
+	if (!value) return;
 	cgltf_write_indent(context);
-	CGLTF_SPRINTF("\"uri\": ");
-	cgltf_write_escaped_string(context, uri);
+	CGLTF_SPRINTF("\"%s\": ", key);
+	cgltf_write_escaped_string(context, value);
 	context->needs_comma = 1;
 }
 
@@ -305,6 +304,57 @@ static void cgltf_write_extras(cgltf_write_context* context, const cgltf_extras*
 			CGLTF_SNPRINTF(length, "%.*s", (int)(extras->end_offset - extras->start_offset), json_string);
 			context->needs_comma = 1;
 		}
+	}
+}
+
+static void cgltf_write_package(cgltf_write_context* context, const cgltf_data* data)
+{
+	if (data->files_count)
+	{
+		cgltf_write_line(context, "\"files\": [");
+		for (cgltf_size i = 0; i < data->files_count; ++i)
+		{
+			const cgltf_file* file = &data->files[i];
+			cgltf_write_line(context, "{");
+			cgltf_write_strprop(context, "name", file->name);
+			cgltf_write_decoded_string(context, "uri", file->uri);
+			CGLTF_WRITE_IDXPROP("bufferView", file->buffer_view, data->buffer_views);
+			cgltf_write_decoded_string(context, "mimeType", file->mime_type);
+			if (file->aliases_count)
+			{
+				cgltf_write_line(context, "\"aliases\": [");
+				for (cgltf_size j = 0; j < file->aliases_count; ++j)
+				{
+					const cgltf_file_alias* alias = &file->aliases[j];
+					cgltf_write_line(context, "{");
+					cgltf_write_decoded_string(context, "alias", alias->alias);
+					CGLTF_WRITE_IDXPROP("file", alias->file, data->files);
+					cgltf_write_unprocessed_extensions(context, alias->extensions, alias->extensions_count);
+					cgltf_write_extras(context, &alias->extras);
+					cgltf_write_line(context, "}");
+				}
+				cgltf_write_line(context, "]");
+			}
+			cgltf_write_unprocessed_extensions(context, file->extensions, file->extensions_count);
+			cgltf_write_extras(context, &file->extras);
+			cgltf_write_line(context, "}");
+		}
+		cgltf_write_line(context, "]");
+	}
+	if (data->external_assets_count)
+	{
+		cgltf_write_line(context, "\"externalAssets\": [");
+		for (cgltf_size i = 0; i < data->external_assets_count; ++i)
+		{
+			const cgltf_external_asset* asset = &data->external_assets[i];
+			cgltf_write_line(context, "{");
+			cgltf_write_strprop(context, "name", asset->name);
+			CGLTF_WRITE_IDXPROP("file", asset->file, data->files);
+			cgltf_write_unprocessed_extensions(context, asset->extensions, asset->extensions_count);
+			cgltf_write_extras(context, &asset->extras);
+			cgltf_write_line(context, "}");
+		}
+		cgltf_write_line(context, "]");
 	}
 }
 
@@ -684,7 +734,7 @@ static void cgltf_write_buffer(cgltf_write_context* context, const cgltf_buffer*
 {
 	cgltf_write_line(context, "{");
 	cgltf_write_strprop(context, "name", buffer->name);
-	cgltf_write_uri(context, buffer->uri);
+	cgltf_write_decoded_string(context, "uri", buffer->uri);
 	if (buffer->has_chunk) cgltf_write_sizeprop(context, "chunk", buffer->chunk, (cgltf_size)-1);
 	cgltf_write_sizeprop(context, "byteLength", buffer->size, (cgltf_size)-1);
 	cgltf_write_extras(context, &buffer->extras);
@@ -957,7 +1007,7 @@ static void cgltf_write_image(cgltf_write_context* context, const cgltf_image* i
 {
 	cgltf_write_line(context, "{");
 	cgltf_write_strprop(context, "name", image->name);
-	cgltf_write_uri(context, image->uri);
+	cgltf_write_decoded_string(context, "uri", image->uri);
 	CGLTF_WRITE_IDXPROP("bufferView", image->buffer_view, context->data->buffer_views);
 	cgltf_write_strprop(context, "mimeType", image->mime_type);
 	cgltf_write_extras(context, &image->extras);
@@ -1129,6 +1179,7 @@ static void cgltf_write_node(cgltf_write_context* context, const cgltf_node* nod
 	CGLTF_WRITE_IDXARRPROP("children", node->children_count, node->children, context->data->nodes);
 	CGLTF_WRITE_IDXPROP("mesh", node->mesh, context->data->meshes);
 	cgltf_write_strprop(context, "name", node->name);
+	CGLTF_WRITE_IDXPROP("externalAsset", node->external_asset, context->data->external_assets);
 	if (node->bounding_volume)
 	{
 		const cgltf_bounding_volume* volume = node->bounding_volume;
@@ -1874,6 +1925,7 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 		cgltf_write_line(context, "]");
 	}
 
+	cgltf_write_package(context, data);
 	cgltf_write_unique_ids(context, data->unique_ids, data->unique_ids_count);
 
 	cgltf_write_extras(context, &data->extras);

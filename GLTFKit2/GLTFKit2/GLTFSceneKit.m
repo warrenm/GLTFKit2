@@ -1,6 +1,7 @@
 
 #import "GLTFSceneKit.h"
 #import "GLTFLogging.h"
+#import "GLTFAssetReader.h"
 #import "GLTFVertexAttributes.h"
 #import "GLTFWorkflowHelper.h"
 
@@ -541,6 +542,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     properties[GLTFAssetPropertyKeyMinVersion] = self.asset.minVersion;
     properties[GLTFAssetPropertyKeyExtensionsUsed] = self.asset.extensionsUsed;
     properties[GLTFAssetPropertyKeyExtensionsRequired] = self.asset.extensionsRequired;
+    GLTFAsset *resources = [GLTFAssetReader sceneResourcesForAsset:self.asset];
     _properties = properties;
 
     _materialPropertyContentsCache = [NSMutableDictionary dictionary];
@@ -556,7 +558,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     defaultMaterial.roughness.contents = @(1.0);
 
     NSMutableArray<SCNMaterial *> *materials = [NSMutableArray array];
-    for (GLTFMaterial *material in self.asset.materials) {
+    for (GLTFMaterial *material in resources.materials) {
         SCNMaterial *scnMaterial = [SCNMaterial new];
         BOOL hasNonUnityBaseColorFactor = NO;
         scnMaterial.locksAmbientWithDiffuse = YES;
@@ -758,11 +760,11 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     NSMutableDictionary<NSUUID *, NSArray<NSNumber *> *> *morphTexCoordSets = [NSMutableDictionary dictionary];
     NSMutableDictionary <NSUUID *, SCNGeometry *> *geometryForIdentifiers = [NSMutableDictionary dictionary];
     NSMutableDictionary <NSUUID *, SCNGeometryElement *> *geometryElementForIdentifiers = [NSMutableDictionary dictionary];
-    for (GLTFMesh *mesh in self.asset.meshes) {
+    for (GLTFMesh *mesh in resources.meshes) {
         for (GLTFPrimitive *primitive in mesh.primitives) {
             SCNMaterial *material = nil;
             if (primitive.material) {
-                NSInteger materialIndex = [self.asset.materials indexOfObject:primitive.material];
+                NSInteger materialIndex = [resources.materials indexOfObject:primitive.material];
                 if (materialIndex != NSNotFound) {
                     material = materials[materialIndex];
                 }
@@ -770,7 +772,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
             if (self.activeMaterialVariant != nil) {
                 GLTFMaterial *materialOverride = [primitive effectiveMaterialForVariant:self.activeMaterialVariant];
                 if (materialOverride) {
-                    NSInteger overrideMaterialIndex = [self.asset.materials indexOfObject:materialOverride];
+                    NSInteger overrideMaterialIndex = [resources.materials indexOfObject:materialOverride];
                     material = materials[overrideMaterialIndex];
                 }
             }
@@ -813,7 +815,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     }
 
     NSMutableArray<SCNCamera *> *cameras = [NSMutableArray array];
-    for (GLTFCamera *camera in self.asset.cameras) {
+    for (GLTFCamera *camera in resources.cameras) {
         SCNCamera *scnCamera = [SCNCamera camera];
         scnCamera.name = camera.name;
         if (camera.orthographic) {
@@ -832,7 +834,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     }
 
     NSMutableArray *lights = [NSMutableArray array];
-    for (GLTFLight *light in self.asset.lights) {
+    for (GLTFLight *light in resources.lights) {
         SCNLight *scnLight = [SCNLight light];
         scnLight.name = light.name;
         CGFloat rgba[] = { light.color[0], light.color[1], light.color[2], 1.0 };
@@ -865,7 +867,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     // Legalize and unique GLTF node names. Node names should not contain periods in SceneKit because
     // Cocoa key paths are period-separated. Node names should also ideally be unique so that there
     // is no ambiguity in name-based animation key paths (e.g. "/Node.position")
-    for (GLTFNode *node in self.asset.nodes) {
+    for (GLTFNode *node in resources.nodes) {
         NSString *legalizedName = [node.name stringByReplacingOccurrencesOfString:@"." withString:@"_"];
         if ([legalizedNodeNames containsObject:legalizedName]) {
             NSInteger uniqueIndex = 1;
@@ -881,7 +883,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     }
 
     NSMutableDictionary<NSUUID *, SCNNode *> *nodesForIdentifiers = [NSMutableDictionary dictionary];
-    for (GLTFNode *node in self.asset.nodes) {
+    for (GLTFNode *node in resources.nodes) {
         SCNNode *scnNode = [SCNNode node];
         scnNode.name = node.name;
         scnNode.hidden = !node.visible;
@@ -889,7 +891,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
         nodesForIdentifiers[node.identifier] = scnNode;
     }
 
-    for (GLTFNode *node in self.asset.nodes) {
+    for (GLTFNode *node in resources.nodes) {
         SCNNode *scnNode = nodesForIdentifiers[node.identifier];
         for (GLTFNode *childNode in node.childNodes) {
             SCNNode *scnChildNode = nodesForIdentifiers[childNode.identifier];
@@ -897,15 +899,15 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
         }
     }
 
-    for (GLTFNode *node in self.asset.nodes) {
+    for (GLTFNode *node in resources.nodes) {
         SCNNode *scnNode = nodesForIdentifiers[node.identifier];
 
         if (node.camera) {
-            NSInteger cameraIndex = [self.asset.cameras indexOfObject:node.camera];
+            NSInteger cameraIndex = [resources.cameras indexOfObject:node.camera];
             scnNode.camera = cameras[cameraIndex];
         }
         if (node.light) {
-            NSInteger lightIndex = [self.asset.lights indexOfObject:node.light];
+            NSInteger lightIndex = [resources.lights indexOfObject:node.light];
             scnNode.light = lights[lightIndex];
         }
 
@@ -999,7 +1001,15 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
                 SCNNode *bone = nodesForIdentifiers[jointNode.identifier];
                 [bones addObject:bone];
             }
-            NSArray *ibmValues = GLTFSCNMatrix4ArrayFromAccessor(node.skin.inverseBindMatrices);
+            NSArray *ibmValues = nil;
+            if (node.skin.inverseBindMatrices) {
+                ibmValues = GLTFSCNMatrix4ArrayFromAccessor(node.skin.inverseBindMatrices);
+            } else {
+                NSMutableArray *identities = [NSMutableArray arrayWithCapacity:bones.count];
+                NSValue *identity = [NSValue valueWithSCNMatrix4:SCNMatrix4Identity];
+                for (NSUInteger i = 0; i < bones.count; ++i) [identities addObject:identity];
+                ibmValues = identities;
+            }
             for (int i = 0; i < geometryNodes.count; ++i) {
                 SCNNode *skinnedNode = geometryNodes[i];
                 if (!skinnedNode.geometry) { continue; }
@@ -1046,8 +1056,8 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     }
 
     BOOL reportNonZeroMinTimeAnimations = YES;
-    NSMutableArray<GLTFSCNAnimation *> *animationPlayers = [NSMutableArray arrayWithCapacity:self.asset.animations.count];
-    for (GLTFAnimation *animation in self.asset.animations) {
+    NSMutableArray<GLTFSCNAnimation *> *animationPlayers = [NSMutableArray arrayWithCapacity:resources.animations.count];
+    for (GLTFAnimation *animation in resources.animations) {
         if (animation.channels.count == 0) {
             continue;
         }
@@ -1130,7 +1140,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     }
 
     NSMutableArray *scenes = [NSMutableArray array];
-    for (GLTFScene *scene in self.asset.scenes) {
+    for (GLTFScene *scene in resources.scenes) {
         SCNScene *scnScene = [SCNScene scene];
         for (GLTFNode *rootNode in scene.nodes) {
             SCNNode *scnChildNode = nodesForIdentifiers[rootNode.identifier];
@@ -1149,8 +1159,8 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     _scenes = [scenes copy];
     _animations = [animationPlayers copy];
 
-    if (self.asset.defaultScene) {
-        NSInteger defaultSceneIndex = [self.asset.scenes indexOfObject:self.asset.defaultScene];
+    if (resources.defaultScene) {
+        NSInteger defaultSceneIndex = [resources.scenes indexOfObject:resources.defaultScene];
         if (defaultSceneIndex != NSNotFound) {
             _defaultScene = self.scenes[defaultSceneIndex];
         }
