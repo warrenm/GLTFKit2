@@ -1098,6 +1098,68 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     return meshes;
 }
 
+- (NSArray<GLTFShape *> *)convertShapes
+{
+    NSMutableArray *shapes = [NSMutableArray arrayWithCapacity:gltf->shapes_count];
+    for (cgltf_size i = 0; i < gltf->shapes_count; ++i) {
+        const cgltf_shape *s = &gltf->shapes[i];
+        GLTFShape *shape;
+        switch (s->type) {
+            case cgltf_shape_type_box: {
+                GLTFBoxShape *value = [GLTFBoxShape new];
+                value.size = simd_make_float3(s->size[0], s->size[1], s->size[2]);
+                shape = value;
+                break;
+            }
+            case cgltf_shape_type_sphere: {
+                GLTFSphereShape *value = [GLTFSphereShape new];
+                value.radius = s->radius;
+                shape = value;
+                break;
+            }
+            case cgltf_shape_type_capsule: {
+                GLTFCapsuleShape *value = [GLTFCapsuleShape new];
+                value.height = s->height;
+                value.radiusTop = s->radius_top;
+                value.radiusBottom = s->radius_bottom;
+                shape = value;
+                break;
+            }
+            case cgltf_shape_type_cylinder: {
+                GLTFCylinderShape *value = [GLTFCylinderShape new];
+                value.height = s->height;
+                value.radiusTop = s->radius_top;
+                value.radiusBottom = s->radius_bottom;
+                shape = value;
+                break;
+            }
+            case cgltf_shape_type_plane: {
+                GLTFPlaneShape *value = [GLTFPlaneShape new];
+                value.sizeX = s->size_x ?: INFINITY;
+                value.sizeZ = s->size_z ?: INFINITY;
+                shape = value;
+                break;
+            }
+            case cgltf_shape_type_mesh:
+            case cgltf_shape_type_convex_mesh: {
+                GLTFMeshShape *value = s->type == cgltf_shape_type_mesh ? [GLTFMeshShape new] : [GLTFConvexMeshShape new];
+                value.mesh = self.asset.meshes[cgltf_mesh_index(gltf, s->mesh)];
+                shape = value;
+                break;
+            }
+            case cgltf_shape_type_custom:
+                shape = [GLTFShape new];
+                shape.customType = GLTFUnescapeJSONString(s->custom_type);
+                break;
+        }
+        shape.name = s->name ? GLTFUnescapeJSONString(s->name) : [self.nameGenerator nextUniqueNameWithPrefix:@"Shape"];
+        shape.extensions = GLTFConvertExtensions(s->extensions, s->extensions_count, nil);
+        shape.extras = GLTFObjectFromExtras(gltf->json, s->extras, nil);
+        [shapes addObject:shape];
+    }
+    return shapes;
+}
+
 - (NSArray *)convertCameras
 {
     NSMutableArray *cameras = [NSMutableArray array];
@@ -1465,6 +1527,7 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     self.asset.materials = [self convertMaterials];
     self.asset.materialVariants = [self convertMaterialVariants];
     self.asset.meshes = [self convertMeshes];
+    self.asset.shapes = [self convertShapes];
     self.asset.cameras = [self convertCameras];
     self.asset.lights = [self convertLights];
     self.asset.nodes = [self convertNodes];

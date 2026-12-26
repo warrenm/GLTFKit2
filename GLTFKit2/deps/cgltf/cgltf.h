@@ -796,6 +796,38 @@ typedef struct cgltf_material_variant
 	cgltf_extras extras;
 } cgltf_material_variant;
 
+typedef enum cgltf_shape_type
+{
+	cgltf_shape_type_custom,
+	cgltf_shape_type_box,
+	cgltf_shape_type_sphere,
+	cgltf_shape_type_capsule,
+	cgltf_shape_type_cylinder,
+	cgltf_shape_type_plane,
+	cgltf_shape_type_mesh,
+	cgltf_shape_type_convex_mesh
+} cgltf_shape_type;
+
+typedef struct cgltf_shape
+{
+	char* name;
+	cgltf_shape_type type;
+	char* custom_type;
+	cgltf_float size[3];
+	cgltf_float radius;
+	cgltf_float height;
+	cgltf_float radius_top;
+	cgltf_float radius_bottom;
+	cgltf_float size_x, size_z; /* zero indicates an unbounded axis */
+	cgltf_mesh* mesh;
+	cgltf_extras extras;
+	cgltf_size extensions_count;
+	cgltf_extension* extensions;
+	cgltf_extras parameters_extras;
+	cgltf_size parameters_extensions_count;
+	cgltf_extension* parameters_extensions;
+} cgltf_shape;
+
 typedef struct cgltf_unique_id
 {
 	char* key;
@@ -851,6 +883,9 @@ typedef struct cgltf_data
 
 	cgltf_skin* skins;
 	cgltf_size skins_count;
+
+	cgltf_shape* shapes;
+	cgltf_size shapes_count;
 
 	cgltf_camera* cameras;
 	cgltf_size cameras_count;
@@ -1811,6 +1846,16 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 		}
 	}
 
+	for (cgltf_size i = 0; i < data->shapes_count; ++i)
+	{
+		const cgltf_mesh* mesh = data->shapes[i].mesh;
+		if (!mesh) continue;
+		if (mesh->primitives_count != 1) return cgltf_result_invalid_gltf;
+		const cgltf_primitive* prim = mesh->primitives;
+		if (prim->type < cgltf_primitive_type_triangles || prim->type > cgltf_primitive_type_triangle_fan ||
+			!cgltf_find_accessor(prim, cgltf_attribute_type_position, 0)) return cgltf_result_invalid_gltf;
+	}
+
 	for (cgltf_size i = 0; i < data->unique_ids_count; ++i)
 	{
 		const cgltf_unique_id* uid = &data->unique_ids[i];
@@ -2425,6 +2470,18 @@ void cgltf_free(cgltf_data* data)
 	}
 
 	data->memory.free_func(data->memory.user_data, data->variants);
+
+	for (cgltf_size i = 0; i < data->shapes_count; ++i)
+	{
+		cgltf_shape* shape = &data->shapes[i];
+		data->memory.free_func(data->memory.user_data, shape->name);
+		data->memory.free_func(data->memory.user_data, shape->custom_type);
+		cgltf_free_extras(data, &shape->extras);
+		cgltf_free_extensions(data, shape->extensions, shape->extensions_count);
+		cgltf_free_extras(data, &shape->parameters_extras);
+		cgltf_free_extensions(data, shape->parameters_extensions, shape->parameters_extensions_count);
+	}
+	data->memory.free_func(data->memory.user_data, data->shapes);
 
 	cgltf_free_unique_ids(data);
 
@@ -3138,6 +3195,21 @@ static cgltf_size cgltf_json_to_size(jsmntok_t const* tok, const uint8_t* json_c
 	tmp[size] = 0;
 	long long res = CGLTF_ATOLL(tmp);
 	return res < 0 ? 0 : (cgltf_size)res;
+}
+
+static int cgltf_json_to_index(const jsmntok_t* tok, const uint8_t* json_chunk, cgltf_size* out_index)
+{
+	CGLTF_CHECK_TOKTYPE(*tok, JSMN_PRIMITIVE);
+	cgltf_size index = 0;
+	for (int j = (int)tok->start; j < (int)tok->end; ++j)
+	{
+		unsigned int digit = json_chunk[j] - '0';
+		/* Reserve space for the +1 encoding in CGLTF_PTRINDEX. */
+		if (digit > 9 || index > (SIZE_MAX - 1 - digit) / 10) return CGLTF_ERROR_JSON;
+		index = index * 10 + digit;
+	}
+	*out_index = index;
+	return 0;
 }
 
 static cgltf_float cgltf_json_to_float(jsmntok_t const* tok, const uint8_t* json_chunk)
@@ -5929,6 +6001,136 @@ static int cgltf_parse_json_skins(cgltf_options* options, jsmntok_t const* token
 	return i;
 }
 
+static cgltf_shape_type cgltf_json_shape_type(const jsmntok_t* token, const uint8_t* json_chunk)
+{
+	static const char* names[] = { NULL, "box", "sphere", "capsule", "cylinder", "plane", "mesh", "convexMesh" };
+	for (int k = 1; k <= cgltf_shape_type_convex_mesh; ++k)
+	{
+		if (cgltf_json_strcmp(token, json_chunk, names[k]) == 0) return (cgltf_shape_type)k;
+	}
+	return cgltf_shape_type_custom;
+}
+
+static int cgltf_parse_json_shape(cgltf_options* options, const jsmntok_t* tokens, int i, const uint8_t* json_chunk, cgltf_shape* shape)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	int count = tokens[i++].size;
+	int params = -1;
+	int type = -1;
+	for (int j = 0; j < count; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		if (cgltf_json_strcmp(tokens+i, json_chunk, "type") == 0)
+		{
+			if (type >= 0) return CGLTF_ERROR_JSON;
+			type = ++i;
+			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_STRING);
+			shape->type = cgltf_json_shape_type(tokens+i, json_chunk);
+			if (!shape->type)
+				i = cgltf_parse_json_string(options, tokens, i, json_chunk, &shape->custom_type);
+			else
+				++i;
+		}
+		else if (cgltf_json_strcmp(tokens+i, json_chunk, "name") == 0)
+			i = cgltf_parse_json_string(options, tokens, i+1, json_chunk, &shape->name);
+		else if (cgltf_json_strcmp(tokens+i, json_chunk, "extras") == 0)
+			i = cgltf_parse_json_extras(options, tokens, i+1, json_chunk, &shape->extras);
+		else if (cgltf_json_strcmp(tokens+i, json_chunk, "extensions") == 0)
+			i = cgltf_parse_json_unprocessed_extensions(options, tokens, i, json_chunk, &shape->extensions_count, &shape->extensions);
+		else
+		{
+			if (cgltf_json_shape_type(tokens+i, json_chunk))
+			{
+				if (params >= 0) return CGLTF_ERROR_JSON;
+				params = i;
+			}
+			i = cgltf_skip_json(tokens, i+1);
+		}
+		if (i < 0) return i;
+	}
+
+	if (type < 0) return CGLTF_ERROR_JSON;
+	shape->size[0] = shape->size[1] = shape->size[2] = 1;
+	shape->radius = shape->radius_top = shape->radius_bottom = 0.5f;
+	shape->height = shape->type == cgltf_shape_type_cylinder ? 2 : 1;
+	if (params < 0) return i;
+	if (cgltf_json_shape_type(tokens+params, json_chunk) != shape->type) return CGLTF_ERROR_JSON;
+
+	/* The parameter object can precede the type. */
+	int end = i;
+	i = params+1;
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	count = tokens[i++].size;
+	cgltf_bool axial = shape->type == cgltf_shape_type_capsule || shape->type == cgltf_shape_type_cylinder;
+	for (int j = 0; j < count; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		const jsmntok_t* key = tokens+i++;
+		cgltf_float* value = NULL;
+		if (shape->type == cgltf_shape_type_box && cgltf_json_strcmp(key, json_chunk, "size") == 0)
+			i = cgltf_parse_json_float_array(tokens, i, json_chunk, shape->size, 3);
+		else if (shape->type == cgltf_shape_type_sphere && cgltf_json_strcmp(key, json_chunk, "radius") == 0)
+			value = &shape->radius;
+		else if (axial && cgltf_json_strcmp(key, json_chunk, "height") == 0)
+			value = &shape->height;
+		else if (axial && cgltf_json_strcmp(key, json_chunk, "radiusTop") == 0)
+			value = &shape->radius_top;
+		else if (axial && cgltf_json_strcmp(key, json_chunk, "radiusBottom") == 0)
+			value = &shape->radius_bottom;
+		else if (shape->type == cgltf_shape_type_plane && cgltf_json_strcmp(key, json_chunk, "sizeX") == 0)
+			value = &shape->size_x;
+		else if (shape->type == cgltf_shape_type_plane && cgltf_json_strcmp(key, json_chunk, "sizeZ") == 0)
+			value = &shape->size_z;
+		else if ((shape->type == cgltf_shape_type_mesh || shape->type == cgltf_shape_type_convex_mesh) && cgltf_json_strcmp(key, json_chunk, "mesh") == 0)
+		{
+			cgltf_size index;
+			int result = cgltf_json_to_index(tokens + i, json_chunk, &index);
+			if (result < 0) return result;
+			shape->mesh = CGLTF_PTRINDEX(cgltf_mesh, index);
+			++i;
+		}
+		else if (cgltf_json_strcmp(key, json_chunk, "extras") == 0)
+			i = cgltf_parse_json_extras(options, tokens, i, json_chunk, &shape->parameters_extras);
+		else if (cgltf_json_strcmp(key, json_chunk, "extensions") == 0)
+			i = cgltf_parse_json_unprocessed_extensions(options, tokens, i-1, json_chunk, &shape->parameters_extensions_count, &shape->parameters_extensions);
+		else
+			i = cgltf_skip_json(tokens, i);
+		if (i < 0) return i;
+		if (value)
+		{
+			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+			uint8_t first = json_chunk[tokens[i].start];
+			if (first != '-' && (first < '0' || first > '9')) return CGLTF_ERROR_JSON;
+			*value = cgltf_json_to_float(tokens+i, json_chunk);
+			if (*value < 0 || (*value == 0 && value != &shape->radius_top && value != &shape->radius_bottom))
+				return CGLTF_ERROR_JSON;
+			++i;
+		}
+	}
+	if (shape->size[0] <= 0 || shape->size[1] <= 0 || shape->size[2] <= 0 ||
+		(shape->radius_top == 0 && shape->radius_bottom == 0)) return CGLTF_ERROR_JSON;
+	return end;
+}
+
+static int cgltf_parse_json_shapes(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_data* out_data)
+{
+	i = cgltf_parse_json_array(options, tokens, i, json_chunk, sizeof(cgltf_shape), (void**)&out_data->shapes, &out_data->shapes_count);
+	if (i < 0)
+	{
+		return i;
+	}
+
+	for (cgltf_size j = 0; j < out_data->shapes_count; ++j)
+	{
+		i = cgltf_parse_json_shape(options, tokens, i, json_chunk, &out_data->shapes[j]);
+		if (i < 0)
+		{
+			return i;
+		}
+	}
+	return i;
+}
+
 static int cgltf_parse_json_camera(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_camera* out_camera)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
@@ -7028,14 +7230,9 @@ static int cgltf_parse_json_asset(cgltf_options* options, jsmntok_t const* token
 	// Optional metadata follows the authored version, independent of minVersion.
 	if (version.minor >= 1 && thumbnail)
 	{
-		CGLTF_CHECK_TOKTYPE(*thumbnail, JSMN_PRIMITIVE);
-		cgltf_size index = 0;
-		for (int j = (int)thumbnail->start; j < (int)thumbnail->end; ++j)
-		{
-			unsigned int digit = json_chunk[j] - '0';
-			if (digit > 9 || index > (SIZE_MAX - 1 - digit) / 10) return CGLTF_ERROR_JSON;
-			index = index * 10 + digit;
-		}
+		cgltf_size index;
+		int result = cgltf_json_to_index(thumbnail, json_chunk, &index);
+		if (result < 0) return result;
 		out_asset->thumbnail = CGLTF_PTRINDEX(cgltf_image, index);
 	}
 
@@ -7440,6 +7637,10 @@ static int cgltf_parse_json_root(cgltf_options* options, jsmntok_t const* tokens
 		{
 			i = cgltf_parse_json_animations(options, tokens, i + 1, json_chunk, out_data);
 		}
+		else if (asset_version.minor >= 1 && cgltf_json_strcmp(tokens + i, json_chunk, "shapes") == 0)
+		{
+			i = cgltf_parse_json_shapes(options, tokens, i + 1, json_chunk, out_data);
+		}
 		else if (cgltf_json_strcmp(tokens + i, json_chunk, "uniqueIds") == 0)
 		{
 			if (asset_version.minor >= 1)
@@ -7664,6 +7865,15 @@ cgltf_result cgltf_parse_json(cgltf_options* options, const uint8_t* json_chunk,
 
 static int cgltf_fixup_pointers(cgltf_data* data)
 {
+	for (cgltf_size i = 0; i < data->shapes_count; ++i)
+	{
+		cgltf_shape* shape = &data->shapes[i];
+		if (shape->type == cgltf_shape_type_mesh || shape->type == cgltf_shape_type_convex_mesh)
+		{
+			CGLTF_PTRFIXUP_REQ(shape->mesh, data->meshes, data->meshes_count);
+		}
+	}
+
 	for (cgltf_size i = 0; i < data->meshes_count; ++i)
 	{
 		for (cgltf_size j = 0; j < data->meshes[i].primitives_count; ++j)

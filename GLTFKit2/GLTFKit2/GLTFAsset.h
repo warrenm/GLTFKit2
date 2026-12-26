@@ -137,7 +137,7 @@ typedef BOOL (^GLTFFilterPredicate)(GLTFObject *entry, NSString *identifier, BOO
 
 @class GLTFAccessor, GLTFAnimation, GLTFBuffer, GLTFBufferView, GLTFCamera, GLTFImage, GLTFLight;
 @class GLTFMaterial, GLTFMaterialMapping, GLTFMaterialVariant, GLTFMesh, GLTFNode, GLTFPrimitive;
-@class GLTFScene, GLTFSkin, GLTFTexture, GLTFTextureSampler, GLTFUniqueID;
+@class GLTFScene, GLTFShape, GLTFSkin, GLTFTexture, GLTFTextureSampler, GLTFUniqueID;
 
 @protocol GLTFDracoMeshDecompressor
 + (GLTFPrimitive *)newPrimitiveForCompressedBufferView:(GLTFBufferView *)bufferView
@@ -179,6 +179,7 @@ GLTFKIT2_EXPORT
 @property (nonatomic, copy) NSArray<GLTFAnimation *> *animations;
 @property (nonatomic, copy) NSArray<GLTFBuffer *> *buffers;
 @property (nonatomic, copy) NSArray<GLTFBufferView *> *bufferViews;
+@property (nonatomic, copy) NSArray<GLTFShape *> *shapes;
 @property (nonatomic, copy) NSArray<GLTFCamera *> *cameras;
 @property (nonatomic, copy) NSArray<GLTFLight *> *lights;
 @property (nonatomic, copy) NSArray<GLTFImage *> *images;
@@ -601,6 +602,54 @@ GLTFKIT2_EXPORT
 @end
 
 @class GLTFPrimitive;
+
+/// A reusable, non-rendered shape definition from glTF 2.1.
+GLTFKIT2_EXPORT
+@interface GLTFShape : GLTFObject
+/// The declared type for an extension-defined shape.
+@property (nonatomic, nullable, copy) NSString *customType;
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFBoxShape : GLTFShape
+@property (nonatomic, assign) simd_float3 size;
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFSphereShape : GLTFShape
+@property (nonatomic, assign) float radius;
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFCapsuleShape : GLTFShape
+/// Distance between the centers of the end caps.
+@property (nonatomic, assign) float height;
+@property (nonatomic, assign) float radiusTop;
+@property (nonatomic, assign) float radiusBottom;
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFCylinderShape : GLTFShape
+@property (nonatomic, assign) float height;
+@property (nonatomic, assign) float radiusTop;
+@property (nonatomic, assign) float radiusBottom;
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFPlaneShape : GLTFShape
+/// Each extent defaults to positive infinity along its local axis.
+@property (nonatomic, assign) float sizeX;
+@property (nonatomic, assign) float sizeZ;
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFMeshShape : GLTFShape
+@property (nonatomic, strong) GLTFMesh *mesh;
+@end
+
+GLTFKIT2_EXPORT
+@interface GLTFConvexMeshShape : GLTFMeshShape
+@end
 
 GLTFKIT2_EXPORT
 @interface GLTFMesh : GLTFObject

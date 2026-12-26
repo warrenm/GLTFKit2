@@ -440,6 +440,7 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
         _animations = @[];
         _buffers = @[];
         _bufferViews = @[];
+        _shapes = @[];
         _cameras = @[];
         _images = @[];
         _materials = @[];
@@ -964,6 +965,80 @@ NSString *GLTFMediaTypeFromDataURI(NSString *uriData) {
     return self;
 }
 
+@end
+
+@implementation GLTFShape
+@end
+
+@implementation GLTFBoxShape
+
+- (instancetype)init
+{
+    if ((self = [super init])) {
+        _size = simd_make_float3(1, 1, 1);
+    }
+    return self;
+}
+
+@end
+
+@implementation GLTFSphereShape
+
+- (instancetype)init
+{
+    if ((self = [super init])) {
+        _radius = 0.5f;
+    }
+    return self;
+}
+
+@end
+
+@implementation GLTFCapsuleShape
+
+- (instancetype)init
+{
+    if ((self = [super init])) {
+        _height = 1;
+        _radiusTop = 0.5f;
+        _radiusBottom = 0.5f;
+    }
+    return self;
+}
+
+@end
+
+@implementation GLTFCylinderShape
+
+- (instancetype)init
+{
+    if ((self = [super init])) {
+        _height = 2;
+        _radiusTop = 0.5f;
+        _radiusBottom = 0.5f;
+    }
+    return self;
+}
+
+@end
+
+@implementation GLTFPlaneShape
+
+- (instancetype)init
+{
+    if ((self = [super init])) {
+        _sizeX = INFINITY;
+        _sizeZ = INFINITY;
+    }
+    return self;
+}
+
+@end
+
+@implementation GLTFMeshShape
+@end
+
+@implementation GLTFConvexMeshShape
 @end
 
 @implementation GLTFMesh

@@ -1275,6 +1275,51 @@ static void cgltf_write_accessor(cgltf_write_context* context, const cgltf_acces
 	cgltf_write_line(context, "}");
 }
 
+static void cgltf_write_shape(cgltf_write_context* context, const cgltf_shape* shape)
+{
+	static const char* names[] = { NULL, "box", "sphere", "capsule", "cylinder", "plane", "mesh", "convexMesh" };
+	cgltf_write_line(context, "{");
+	cgltf_write_strprop(context, "name", shape->name);
+	cgltf_write_strprop(context, "type", shape->type ? names[shape->type] : shape->custom_type);
+	if (shape->type)
+	{
+		char label[32];
+		snprintf(label, sizeof(label), "\"%s\": {", names[shape->type]);
+		cgltf_write_line(context, label);
+		switch (shape->type)
+		{
+		case cgltf_shape_type_box:
+			cgltf_write_floatarrayprop(context, "size", shape->size, 3);
+			break;
+		case cgltf_shape_type_sphere:
+			cgltf_write_floatprop(context, "radius", shape->radius, 0.5f);
+			break;
+		case cgltf_shape_type_capsule:
+		case cgltf_shape_type_cylinder:
+			cgltf_write_floatprop(context, "height", shape->height, shape->type == cgltf_shape_type_capsule ? 1 : 2);
+			cgltf_write_floatprop(context, "radiusTop", shape->radius_top, 0.5f);
+			cgltf_write_floatprop(context, "radiusBottom", shape->radius_bottom, 0.5f);
+			break;
+		case cgltf_shape_type_plane:
+			cgltf_write_floatprop(context, "sizeX", shape->size_x, 0);
+			cgltf_write_floatprop(context, "sizeZ", shape->size_z, 0);
+			break;
+		case cgltf_shape_type_mesh:
+		case cgltf_shape_type_convex_mesh:
+			CGLTF_WRITE_IDXPROP("mesh", shape->mesh, context->data->meshes);
+			break;
+		default:
+			break;
+		}
+		cgltf_write_unprocessed_extensions(context, shape->parameters_extensions, shape->parameters_extensions_count);
+		cgltf_write_extras(context, &shape->parameters_extras);
+		cgltf_write_line(context, "}");
+	}
+	cgltf_write_unprocessed_extensions(context, shape->extensions, shape->extensions_count);
+	cgltf_write_extras(context, &shape->extras);
+	cgltf_write_line(context, "}");
+}
+
 static void cgltf_write_camera(cgltf_write_context* context, const cgltf_camera* camera)
 {
 	cgltf_write_line(context, "{");
@@ -1645,6 +1690,16 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 		for (cgltf_size i = 0; i < data->animations_count; ++i)
 		{
 			cgltf_write_animation(context, data->animations + i);
+		}
+		cgltf_write_line(context, "]");
+	}
+
+	if (data->shapes_count > 0)
+	{
+		cgltf_write_line(context, "\"shapes\": [");
+		for (cgltf_size i = 0; i < data->shapes_count; ++i)
+		{
+			cgltf_write_shape(context, data->shapes + i);
 		}
 		cgltf_write_line(context, "]");
 	}
