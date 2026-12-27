@@ -817,6 +817,26 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
     return bufferViews;
 }
 
+static NSArray<NSNumber *> *GLTFConvertAccessorBounds(const cgltf_accessor *accessor, const cgltf_accessor_bounds *bounds) {
+    cgltf_size count = cgltf_num_components(accessor->type);
+    cgltf_bound_type type = cgltf_accessor_bound_type(accessor->component_type);
+    NSMutableArray *values = [NSMutableArray arrayWithCapacity:count];
+    for (cgltf_size i = 0; i < count; ++i) {
+        switch (type) {
+            case cgltf_bound_type_signed:
+                [values addObject:@(bounds->signed_values[i])];
+                break;
+            case cgltf_bound_type_unsigned:
+                [values addObject:@(bounds->unsigned_values[i])];
+                break;
+            case cgltf_bound_type_float:
+                [values addObject:@(bounds->float_values[i])];
+                break;
+        }
+    }
+    return values;
+}
+
 - (NSArray *)convertAccessors
 {
     NSMutableArray *accessors = [NSMutableArray arrayWithCapacity:gltf->accessors_count];
@@ -834,21 +854,8 @@ NSDictionary *GLTFConvertExtensions(cgltf_extension *extensions, size_t count, N
                                                                     count:a->count
                                                                normalized:a->normalized];
 
-        size_t componentCount = GLTFComponentCountForDimension(accessor.dimension);
-        if (a->has_min) {
-            NSMutableArray *minArray = [NSMutableArray array];
-            for (int j = 0; j < componentCount; ++j) {
-                [minArray addObject:@(a->min[j])];
-            }
-            accessor.minValues = minArray;
-        }
-        if (a->has_max) {
-            NSMutableArray *maxArray = [NSMutableArray array];
-            for (int j = 0; j < componentCount; ++j) {
-                [maxArray addObject:@(a->max[j])];
-            }
-            accessor.maxValues = maxArray;
-        }
+        if (a->has_min) accessor.minValues = GLTFConvertAccessorBounds(a, &a->min);
+        if (a->has_max) accessor.maxValues = GLTFConvertAccessorBounds(a, &a->max);
         if (a->is_sparse) {
             GLTFBufferView *valuesBufferView = nil;
             if (a->sparse.values_buffer_view) {

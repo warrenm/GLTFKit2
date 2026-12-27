@@ -67,6 +67,7 @@ cgltf_size cgltf_write(const cgltf_options* options, char* buffer, cgltf_size si
 #include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
@@ -1306,6 +1307,31 @@ static void cgltf_write_scene(cgltf_write_context* context, const cgltf_scene* s
 	cgltf_write_line(context, "}");
 }
 
+static void cgltf_write_bounds(cgltf_write_context* context, const char* label, const cgltf_accessor_bounds* bounds,
+	cgltf_bound_type type, cgltf_size dim)
+{
+	cgltf_write_indent(context);
+	CGLTF_SPRINTF("\"%s\": [", label);
+	for (cgltf_size i = 0; i < dim; ++i)
+	{
+		if (i) CGLTF_SPRINTF(", ");
+		switch (type)
+		{
+		case cgltf_bound_type_signed:
+			CGLTF_SPRINTF("%" PRId64, bounds->signed_values[i]);
+			break;
+		case cgltf_bound_type_unsigned:
+			CGLTF_SPRINTF("%" PRIu64, bounds->unsigned_values[i]);
+			break;
+		case cgltf_bound_type_float:
+			CGLTF_SPRINTF("%.17g", bounds->float_values[i]);
+			break;
+		}
+	}
+	CGLTF_SPRINTF("]");
+	context->needs_comma = 1;
+}
+
 static void cgltf_write_accessor(cgltf_write_context* context, const cgltf_accessor* accessor)
 {
 	cgltf_write_line(context, "{");
@@ -1319,11 +1345,11 @@ static void cgltf_write_accessor(cgltf_write_context* context, const cgltf_acces
 	cgltf_write_sizeprop(context, "count", accessor->count, (cgltf_size)-1);
 	if (accessor->has_min)
 	{
-		cgltf_write_floatarrayprop(context, "min", accessor->min, dim);
+		cgltf_write_bounds(context, "min", &accessor->min, cgltf_accessor_bound_type(accessor->component_type), dim);
 	}
 	if (accessor->has_max)
 	{
-		cgltf_write_floatarrayprop(context, "max", accessor->max, dim);
+		cgltf_write_bounds(context, "max", &accessor->max, cgltf_accessor_bound_type(accessor->component_type), dim);
 	}
 	if (accessor->is_sparse)
 	{

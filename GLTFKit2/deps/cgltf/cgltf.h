@@ -349,6 +349,40 @@ typedef struct cgltf_accessor_sparse
 	cgltf_size values_byte_offset;
 } cgltf_accessor_sparse;
 
+/* Bounds use the component's numeric domain, even for normalized accessors. */
+typedef union cgltf_accessor_bounds
+{
+	int64_t signed_values[16];
+	uint64_t unsigned_values[16];
+	double float_values[16];
+} cgltf_accessor_bounds;
+
+typedef enum cgltf_bound_type
+{
+	cgltf_bound_type_signed,
+	cgltf_bound_type_unsigned,
+	cgltf_bound_type_float
+} cgltf_bound_type;
+
+static inline cgltf_bound_type cgltf_accessor_bound_type(cgltf_component_type type)
+{
+	switch (type)
+	{
+	case cgltf_component_type_r_8:
+	case cgltf_component_type_r_16:
+	case cgltf_component_type_r_32:
+	case cgltf_component_type_r_64:
+		return cgltf_bound_type_signed;
+	case cgltf_component_type_r_8u:
+	case cgltf_component_type_r_16u:
+	case cgltf_component_type_r_32u:
+	case cgltf_component_type_r_64u:
+		return cgltf_bound_type_unsigned;
+	default:
+		return cgltf_bound_type_float;
+	}
+}
+
 typedef struct cgltf_accessor
 {
 	char* name;
@@ -360,9 +394,9 @@ typedef struct cgltf_accessor
 	cgltf_size stride;
 	cgltf_buffer_view* buffer_view;
 	cgltf_bool has_min;
-	cgltf_float min[16];
+	cgltf_accessor_bounds min;
 	cgltf_bool has_max;
-	cgltf_float max[16];
+	cgltf_accessor_bounds max;
 	cgltf_bool is_sparse;
 	cgltf_accessor_sparse sparse;
 	cgltf_extras extras;
@@ -1091,9 +1125,8 @@ cgltf_size cgltf_animation_channel_index(const cgltf_animation* animation, const
 #include <limits.h> /* For UINT_MAX etc */
 #include <float.h>  /* For FLT_MAX */
 
-#if !defined(CGLTF_MALLOC) || !defined(CGLTF_FREE) || !defined(CGLTF_ATOI) || !defined(CGLTF_ATOF) || !defined(CGLTF_ATOLL)
-#include <stdlib.h> /* For malloc, free, atoi, atof */
-#endif
+#include <stdlib.h>
+#include <errno.h>
 
 /* JSMN_PARENT_LINKS is necessary to make parsing large structures linear in input size */
 #define JSMN_PARENT_LINKS
@@ -4351,10 +4384,109 @@ static int cgltf_parse_json_accessor_sparse(jsmntok_t const* tokens, int i, cons
 	return i;
 }
 
+/* JSON permits integral values such as 1.0 or 9.007199254740993e15.
+ * Shift the decimal point in base ten before converting to avoid rounding via double. */
+static const char* cgltf_integer_decimal(char* text, char decimal[22])
+{
+	const int negative = *text == '-';
+	char* digits = text + negative;
+	char* end = digits + strspn(digits, "0123456789");
+	if (end == digits) return NULL;
+	if (!*end && (!negative || strcmp(digits, "0") != 0)) return text;
+
+	cgltf_size count = (cgltf_size)(end - digits);
+	cgltf_size fraction = 0;
+	if (*end == '.')
+	{
+		fraction = strspn(end + 1, "0123456789");
+		if (!fraction) return NULL;
+		memmove(end, end + 1, fraction);
+		count += fraction;
+		end += fraction + 1;
+	}
+	long exponent = 0;
+	if (*end == 'e' || *end == 'E')
+	{
+		char* start = end + 1;
+		errno = 0;
+		exponent = strtol(start, &end, 10);
+		if (errno == ERANGE || start == end) return NULL;
+	}
+	if (*end) return NULL;
+
+	while (count && *digits == '0')
+	{
+		++digits;
+		--count;
+	}
+	if (!count) return "0";
+
+	/* Strip only insignificant trailing zeros. A uint64_t has at most 20 digits. */
+	while ((exponent < 0 || (cgltf_size)exponent < fraction) && digits[count - 1] == '0')
+	{
+		--count;
+		++exponent;
+	}
+	if (exponent < 0 || (cgltf_size)exponent < fraction) return NULL;
+	cgltf_size zeros = (cgltf_size)exponent - fraction;
+	if (count > 20 || zeros > 20 - count) return NULL;
+	decimal[0] = '-';
+	memcpy(decimal + negative, digits, count);
+	memset(decimal + negative + count, '0', zeros);
+	decimal[negative + count + zeros] = 0;
+	return decimal;
+}
+
+static int cgltf_parse_bound_value(char* text, cgltf_bound_type type, cgltf_accessor_bounds* bounds, int index)
+{
+	if (type == cgltf_bound_type_float)
+	{
+		char* end;
+		bounds->float_values[index] = strtod(text, &end);
+		return end == text || *end ? CGLTF_ERROR_JSON : 0;
+	}
+
+	char decimal[22]; /* Sign, 20 digits and terminator. */
+	const char* integer = cgltf_integer_decimal(text, decimal);
+	if (!integer) return CGLTF_ERROR_JSON;
+	errno = 0;
+	if (type == cgltf_bound_type_signed)
+		bounds->signed_values[index] = strtoll(integer, NULL, 10);
+	else
+	{
+		if (*integer == '-') return CGLTF_ERROR_JSON;
+		bounds->unsigned_values[index] = strtoull(integer, NULL, 10);
+	}
+	return errno == ERANGE ? CGLTF_ERROR_JSON : 0;
+}
+
+static int cgltf_parse_json_bounds(cgltf_options* options, const jsmntok_t* array, const uint8_t* json,
+	cgltf_bound_type type, cgltf_accessor_bounds* bounds)
+{
+	CGLTF_CHECK_TOKTYPE(*array, JSMN_ARRAY);
+	if (array->size > 16) return CGLTF_ERROR_JSON;
+	for (int j = 0; j < array->size; ++j)
+	{
+		const jsmntok_t* tok = array + j + 1;
+		CGLTF_CHECK_TOKTYPE(*tok, JSMN_PRIMITIVE);
+		cgltf_size length = (cgltf_size)(tok->end - tok->start);
+		char local[128];
+		char* text = length < sizeof(local) ? local : (char*)options->memory.alloc_func(options->memory.user_data, length + 1);
+		if (!text) return CGLTF_ERROR_NOMEM;
+		memcpy(text, json + tok->start, length);
+		text[length] = 0;
+		int result = cgltf_parse_bound_value(text, type, bounds, j);
+		if (text != local) options->memory.free_func(options->memory.user_data, text);
+		if (result < 0) return result;
+	}
+	return 0;
+}
+
 static int cgltf_parse_json_accessor(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_accessor* out_accessor)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
 
+	int min_token = -1, max_token = -1;
 	int size = tokens[i].size;
 	++i;
 
@@ -4432,19 +4564,13 @@ static int cgltf_parse_json_accessor(cgltf_options* options, jsmntok_t const* to
 		}
 		else if (cgltf_json_strcmp(tokens + i, json_chunk, "min") == 0)
 		{
-			++i;
-			out_accessor->has_min = 1;
-			// note: we can't parse the precise number of elements since type may not have been computed yet
-			int min_size = tokens[i].size > 16 ? 16 : tokens[i].size;
-			i = cgltf_parse_json_float_array(tokens, i, json_chunk, out_accessor->min, min_size);
+			min_token = i + 1;
+			i = cgltf_skip_json(tokens, min_token);
 		}
 		else if (cgltf_json_strcmp(tokens + i, json_chunk, "max") == 0)
 		{
-			++i;
-			out_accessor->has_max = 1;
-			// note: we can't parse the precise number of elements since type may not have been computed yet
-			int max_size = tokens[i].size > 16 ? 16 : tokens[i].size;
-			i = cgltf_parse_json_float_array(tokens, i, json_chunk, out_accessor->max, max_size);
+			max_token = i + 1;
+			i = cgltf_skip_json(tokens, max_token);
 		}
 		else if (cgltf_json_strcmp(tokens + i, json_chunk, "sparse") == 0)
 		{
@@ -4470,6 +4596,20 @@ static int cgltf_parse_json_accessor(cgltf_options* options, jsmntok_t const* to
 		}
 	}
 
+	/* JSON object members are unordered. Wait until componentType is known. */
+	cgltf_bound_type type = cgltf_accessor_bound_type(out_accessor->component_type);
+	if (min_token >= 0)
+	{
+		int result = cgltf_parse_json_bounds(options, tokens + min_token, json_chunk, type, &out_accessor->min);
+		if (result < 0) return result;
+		out_accessor->has_min = 1;
+	}
+	if (max_token >= 0)
+	{
+		int result = cgltf_parse_json_bounds(options, tokens + max_token, json_chunk, type, &out_accessor->max);
+		if (result < 0) return result;
+		out_accessor->has_max = 1;
+	}
 	return i;
 }
 
