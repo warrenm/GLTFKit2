@@ -742,6 +742,8 @@ public class GLTFRealityKitLoader {
         let path = parentPath?.entity(nodeEntity.name) ?? BindTarget.entity(nodeEntity.name)
         nodePaths[gltfNode.identifier] = path
         nodeEntity.transform = Transform(matrix: gltfNode.matrix)
+        // RealityKit propagates disabled ancestors while preserving each child's local state.
+        nodeEntity.isEnabled = gltfNode.isVisible
 
         var skeleton: Any?
         #if compiler(>=6.0)
@@ -756,7 +758,7 @@ public class GLTFRealityKitLoader {
         }
         #endif
 
-        if gltfNode.isEffectivelyVisible, let gltfMesh = gltfNode.mesh,
+        if let gltfMesh = gltfNode.mesh,
            let meshComponent = try convert(mesh: gltfMesh, skeleton: skeleton, options: options, context: context) {
             nodeEntity.components.set(meshComponent)
             #if compiler(>=6.0)
@@ -780,7 +782,7 @@ public class GLTFRealityKitLoader {
 
         #if compiler(>=6.4) && (os(iOS) || os(visionOS) || os(macOS)) && !targetEnvironment(simulator)
         if #available(macOS 27.0, iOS 27.0, visionOS 27.0, *) {
-            if gltfNode.isEffectivelyVisible, let gltfMesh = gltfNode.mesh {
+            if let gltfMesh = gltfNode.mesh {
                 // Gaussian splats aren't meshes, so we handle them separately, creating an
                 // individual splat entity per splat primitive.
                 let splatPrimitives = gltfMesh.primitives.filter { $0.gaussianSplatting != nil }
@@ -807,7 +809,7 @@ public class GLTFRealityKitLoader {
         #endif
 
         if #available(visionOS 2.0, *) {
-            if gltfNode.isEffectivelyVisible, let gltfLight = gltfNode.light {
+            if let gltfLight = gltfNode.light {
                 switch gltfLight.type {
                 case .directional:
                     nodeEntity.components.set(convert(directionalLight: gltfLight))
