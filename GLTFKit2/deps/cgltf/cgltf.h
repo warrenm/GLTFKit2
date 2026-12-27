@@ -1978,7 +1978,7 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 	for (cgltf_size i = 0; i < data->accessors_count; ++i)
 	{
 		const cgltf_accessor* accessor = &data->accessors[i];
-		if (data->asset.minimum_version.minor < 1 && cgltf_is_2_1_component_type(accessor->component_type))
+		if (data->asset.authored_version.minor < 1 && cgltf_is_2_1_component_type(accessor->component_type))
 		{
 			return cgltf_result_invalid_gltf;
 		}
