@@ -1986,8 +1986,11 @@ cgltf_result cgltf_validate_promotions(const cgltf_data* data)
 		{
 			return cgltf_result_invalid_gltf;
 		}
-		if (accessor->normalized && (accessor->component_type == cgltf_component_type_r_16f ||
-			accessor->component_type == cgltf_component_type_r_64f))
+		if (accessor->normalized &&
+			accessor->component_type != cgltf_component_type_r_8 &&
+			accessor->component_type != cgltf_component_type_r_8u &&
+			accessor->component_type != cgltf_component_type_r_16 &&
+			accessor->component_type != cgltf_component_type_r_16u)
 		{
 			return cgltf_result_invalid_gltf;
 		}
