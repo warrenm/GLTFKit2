@@ -86,7 +86,9 @@ struct ViewerView: View {
                 failure = "This model contains no scenes."
                 return
             }
-            let root = GLTFRealityKitLoader.convert(scene: scene, asset: asset)
+            let root = GLTFRealityKitLoader.convert(scene: scene,
+                                                    asset: asset,
+                                                    options: [.alphaBlendedMaterialsWriteDepth : true])
             selection = nil
             cameras = SceneCamera.collect(in: root)
             playback = AnimationPlayback(root: root)

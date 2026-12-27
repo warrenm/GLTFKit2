@@ -8,6 +8,13 @@ typealias PlatformColor = NSColor
 typealias PlatformColor = UIColor
 #endif
 
+public enum GLTFRKAssetOption: String {
+    /// Use this option to indicate whether alpha-blended glTF materials being converted to
+    /// RealityKit PBR should write to the depth buffer. This may improve rendering fidelity
+    /// for some scenes, while it may have a detrimental effect on others. Defaults to true.
+    case alphaBlendedMaterialsWriteDepth
+}
+
 fileprivate enum GLTFGaussianSplattingAttribute: String {
     case rotation = "KHR_gaussian_splatting:ROTATION"
     case scale = "KHR_gaussian_splatting:SCALE"
@@ -709,17 +716,17 @@ public class GLTFRealityKitLoader {
         }
     }
 
-    @MainActor public static func convert(scene: GLTFScene) -> RealityKit.Entity {
+    @MainActor public static func convert(scene: GLTFScene, options: [GLTFRKAssetOption : Any]? = nil) -> RealityKit.Entity {
         let instance = GLTFRealityKitLoader()
-        return instance.convert(scene: scene, asset: nil)
+        return instance.convert(scene: scene, asset: nil, options: options ?? [:])
     }
 
-    @MainActor public static func convert(scene: GLTFScene, asset: GLTFAsset?) -> RealityKit.Entity {
+    @MainActor public static func convert(scene: GLTFScene, asset: GLTFAsset?, options: [GLTFRKAssetOption : Any]? = nil) -> RealityKit.Entity {
         let instance = GLTFRealityKitLoader()
-        return instance.convert(scene: scene, asset: asset)
+        return instance.convert(scene: scene, asset: asset, options: options ?? [:])
     }
 
-    @MainActor func convert(scene: GLTFScene, asset: GLTFAsset? = nil) -> RealityKit.Entity {
+    @MainActor func convert(scene: GLTFScene, asset: GLTFAsset? = nil, options: [GLTFRKAssetOption : Any]) -> RealityKit.Entity {
         let context = GLTFRealityKitResourceContext()
 
         if let extensions = asset?.extensionsUsed, extensions.contains("KHR_materials_pbrSpecularGlossiness") {
@@ -730,7 +737,7 @@ public class GLTFRealityKitLoader {
         rootEntity.name = "glTF_\(scene.name ?? "Scene")_Root"
 
         do {
-            let rootNodes = try scene.nodes.compactMap { try self.convert(node: $0, context: context) }
+            let rootNodes = try scene.nodes.compactMap { try self.convert(node: $0, options: options, context: context) }
 
             for rootNode in rootNodes {
                 rootEntity.addChild(rootNode)
@@ -750,7 +757,10 @@ public class GLTFRealityKitLoader {
         return rootEntity
     }
 
-    @MainActor func convert(node gltfNode: GLTFNode, context: GLTFRealityKitResourceContext) throws -> RealityKit.Entity {
+    @MainActor func convert(node gltfNode: GLTFNode,
+                            options: [GLTFRKAssetOption : Any],
+                            context: GLTFRealityKitResourceContext) throws -> RealityKit.Entity
+    {
         let nodeEntity = ModelEntity()
 
         // TODO: This only ensures uniqueness for unnamed nodes; the asset could still contain duplicate names.
@@ -775,7 +785,7 @@ public class GLTFRealityKitLoader {
         #endif
 
         if gltfNode.isEffectivelyVisible, let gltfMesh = gltfNode.mesh,
-           let meshComponent = try convert(mesh: gltfMesh, skeleton: skeleton, context: context) {
+           let meshComponent = try convert(mesh: gltfMesh, skeleton: skeleton, options: options, context: context) {
             nodeEntity.components.set(meshComponent)
             #if compiler(>=6.0)
             if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *) {
@@ -844,7 +854,7 @@ public class GLTFRealityKitLoader {
         }
 
         for childNode in gltfNode.childNodes {
-            nodeEntity.addChild(try convert(node: childNode, context: context))
+            nodeEntity.addChild(try convert(node: childNode, options: options, context: context))
         }
 
         return nodeEntity
@@ -891,6 +901,7 @@ public class GLTFRealityKitLoader {
     #endif
 
     @MainActor func convert(mesh gltfMesh: GLTFMesh, skeleton: Any? /*MeshResource.Skeleton?*/ = nil,
+                            options: [GLTFRKAssetOption : Any],
                             context: GLTFRealityKitResourceContext) throws -> RealityKit.ModelComponent?
     {
         var skeletonID: String?
@@ -910,7 +921,7 @@ public class GLTFRealityKitLoader {
                                        skeletonID: skeletonID, blendShapeNames: blendShapeNames)
             {
                 var uvSets: [GLTFRealityKitUVSet] = []
-                let material = try self.convert(material: primitive.material, context: context, uvSets: &uvSets)
+                let material = try self.convert(material: primitive.material, context: context, options: options, uvSets: &uvSets)
                 for (index, semantic) in GLTFRealityKitResourceContext.textureCoordinateSemantics.enumerated() {
                     let set = index < uvSets.count ? uvSets[index] : nil
                     let source = set?.source ?? index
@@ -1194,6 +1205,7 @@ public class GLTFRealityKitLoader {
 
     @MainActor func convert(material gltfMaterial: GLTFMaterial?,
                             context: GLTFRealityKitResourceContext,
+                            options: [GLTFRKAssetOption : Any],
                             uvSets: inout [GLTFRealityKitUVSet]) throws -> any RealityKit.Material
     {
         guard let gltfMaterial = gltfMaterial else { return context.defaultMaterial }
@@ -1250,11 +1262,21 @@ public class GLTFRealityKitLoader {
             var material = PhysicallyBasedMaterial()
             material.baseColor.tint = tint
             material.baseColor.texture = color
-            // RealityKit can reflect light even at zero opacity. glTF BLEND
-            // applies coverage to the entire shaded result, including highlights.
             if case .transparent(let coverage) = blending {
+                // When our material is transparent, modulate specular by coverage. This dims specular
+                // highlights according to the presence or absence of material. This somewhat reduces
+                // the fidelity of materials that use alpha to represent translucency, but looks much
+                // better on hair cards, etc.
                 material.specular.texture = coverage.texture
                 material.specular.scale *= coverage.scale
+                // When desired, disable depth-write for transparent materials. This may introduce
+                // depth artifacts from overlapping transparent surfaces, but tends to alleviate
+                // other depth artifacts due to incorrect occlusion.
+                if #available(macOS 15.0, iOS 18.0, visionOS 2.0, tvOS 26.0, *) {
+                    if let wantsWriteDepth = (options[GLTFRKAssetOption.alphaBlendedMaterialsWriteDepth] as? NSNumber)?.boolValue {
+                        material.writesDepth = wantsWriteDepth
+                    }
+                }
             }
             if let specular = gltfMaterial.specular {
                 // RealityKit's notion of specular is scalar and does not allow for an independent specular tint,
