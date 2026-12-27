@@ -1392,6 +1392,40 @@ public class GLTFRealityKitLoader {
 
     #if compiler(>=6.0)
     @available(macOS 15.0, iOS 18.0, visionOS 2.0, *)
+    private func visibilityAnimations(_ sampler: GLTFAnimationSampler, path: BindTarget.EntityPath,
+                                      clipEnd: TimeInterval) -> [AnimationDefinition] {
+        guard sampler.interpolationMode == .step, sampler.output.componentType == .unsignedByte,
+              sampler.output.dimension == .scalar, let times = packedFloatArray(for: sampler.input),
+              let first = times.first, let last = times.last, first >= 0, last.isFinite,
+              zip(times, times.dropFirst()).allSatisfy(<) else { return [] }
+        let values = GLTFPackedDataForAccessor(sampler.output)
+        guard values.count == times.count else { return [] }
+
+        // Run actions on the scene root so even a disabled target can be enabled.
+        // Separate held intervals let RealityKit re-enter a key when seeking backwards.
+        let end = max(Double(last), clipEnd)
+        var tracks = [AnimationDefinition]()
+        for i in times.indices {
+            let start = i == 0 ? 0 : Double(times[i])
+            let next = i + 1 < times.count ? Double(times[i + 1]) : end
+            var duration = next - start
+            if i + 1 < times.count && next == end {
+                // RealityKit keeps the preceding event active at the inclusive clip endpoint.
+                duration -= min(0.0001, duration / 2)
+            }
+            let action = SetEntityEnabledAction(targetEntity: .entityPath(path), isEnabled: values[i] != 0)
+            let track = ActionAnimation(for: action, events: [.init(startTime: start, duration: duration)])
+            // At a repeat boundary, apply the outgoing terminal key before the new first key.
+            if start == end {
+                tracks.insert(track, at: 0)
+            } else {
+                tracks.append(track)
+            }
+        }
+        return tracks
+    }
+
+    @available(macOS 15.0, iOS 18.0, visionOS 2.0, *)
     private func weightAnimation(_ sampler: GLTFAnimationSampler, names: [String],
                                  path: BindTarget.EntityPath) -> AnimationDefinition? {
         let mode = sampler.interpolationMode
@@ -1440,7 +1474,7 @@ public class GLTFRealityKitLoader {
     }
     #endif
 
-    func convert(animation: GLTFAnimation) throws -> AnimationResource {
+    func convert(animation: GLTFAnimation) throws -> AnimationResource? {
         let groupedChannels = animation.channels.reduce(into: [UUID : [GLTFAnimationChannel]]()) { partialResult, channel in
             guard let targetIdentifier = channel.target.node?.identifier else { return }
             if let _ = partialResult[targetIdentifier] {
@@ -1459,9 +1493,14 @@ public class GLTFRealityKitLoader {
         }
         var jointAnimation = AnimatedJointData()
         var animations = [AnimationDefinition]()
+        lazy var clipEnd = animation.channels.compactMap { $0.sampler.input.maxValues.first?.doubleValue }.max() ?? 0
         for (identifier, channels) in groupedChannels {
             guard let targetNode = channels.first?.target.node, let path = nodePaths[identifier] else { continue }
             #if compiler(>=6.0)
+            if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *),
+               let channel = channels.first(where: { $0.target.path == GLTFAnimationPath.visible.rawValue }) {
+                animations += visibilityAnimations(channel.sampler, path: path, clipEnd: clipEnd)
+            }
             if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *),
                let channel = channels.first(where: { $0.target.path == GLTFAnimationPath.weights.rawValue }),
                let names = targetNode.mesh?.blendShapeNames,
@@ -1529,6 +1568,7 @@ public class GLTFRealityKitLoader {
             }
         }
 
+        guard !animations.isEmpty else { return nil }
         let groupAnimation = AnimationGroup(group: animations, name: name)
         return try AnimationResource.generate(with: groupAnimation)
     }
