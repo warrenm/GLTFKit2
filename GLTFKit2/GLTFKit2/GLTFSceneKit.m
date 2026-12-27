@@ -801,7 +801,9 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
 
         scnMaterial.doubleSided = material.isDoubleSided;
         scnMaterial.blendMode = (material.alphaMode == GLTFAlphaModeBlend) ? SCNBlendModeAlpha : SCNBlendModeReplace;
-        scnMaterial.transparencyMode = (material.alphaMode == GLTFAlphaModeBlend) ? SCNTransparencyModeDualLayer : SCNTransparencyModeDefault;
+        // Dual-layer transparency draws back faces even if the material is not double-sided.
+        scnMaterial.transparencyMode = (material.alphaMode == GLTFAlphaModeBlend && material.isDoubleSided) ?
+            SCNTransparencyModeDualLayer : SCNTransparencyModeDefault;
 
         if (material.alphaMode == GLTFAlphaModeBlend) {
             id blendedMaterialsWriteDepthValue = self.options[GLTFSCNAlphaBlendedMaterialsWriteDepth];
