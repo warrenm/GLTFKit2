@@ -1,3 +1,4 @@
+#import "GLTFVertexAttributes.h"
 
 #import "GLTFAsset.h"
 #import "GLTFAssetReader.h"
@@ -94,6 +95,18 @@ int GLTFComponentCountForDimension(GLTFValueDimension dim) {
         default: break;
     }
     return 0;
+}
+
+NSData *GLTFTriangleIndexDataForPrimitive(GLTFPrimitive *primitive) {
+    GLTFIndexLayout layout;
+    NSData *data = GLTFIndexDataForPrimitive(primitive, sizeof(uint32_t), &layout);
+    if (!data) {
+        return nil;
+    }
+    if (layout.primitiveType == GLTFPrimitiveTypeTriangleStrip) {
+        return GLTFTriangleStripIndexData(data, data.length / layout.bytesPerIndex, layout.bytesPerIndex);
+    }
+    return layout.primitiveType == GLTFPrimitiveTypeTriangles ? data : nil;
 }
 
 NSData *GLTFPackedDataForAccessor(GLTFAccessor *accessor) {

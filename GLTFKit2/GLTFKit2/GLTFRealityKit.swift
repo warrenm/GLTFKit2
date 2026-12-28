@@ -182,43 +182,7 @@ func packedFloat4Array(for accessor: GLTFAccessor) -> [SIMD4<Float>]? {
     return vectors
 }
 
-func packedUInt32Array(for accessor: GLTFAccessor) -> [UInt32]? {
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data else { return nil }
 
-    let indexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let indices = [UInt32](unsafeUninitializedCapacity: indexCount) { buffer, initializedCount in
-        bufferData.withUnsafeBytes({ rawPtr in
-            switch accessor.componentType {
-            case .unsignedByte:
-                guard let ubytePtr = rawPtr.baseAddress?.advanced(by: offset)
-                    .bindMemory(to: UInt8.self, capacity: indexCount) else { initializedCount = 0; return }
-                for i in 0..<indexCount {
-                    buffer[i] = UInt32(ubytePtr[i])
-                }
-                initializedCount = indexCount
-                break
-            case .unsignedShort:
-                guard let ushortPtr = rawPtr.baseAddress?.advanced(by: offset)
-                    .bindMemory(to: UInt16.self, capacity: indexCount) else { initializedCount = 0; return }
-                for i in 0..<indexCount {
-                    buffer[i] = UInt32(ushortPtr[i])
-                }
-                initializedCount = indexCount
-                break
-            case .unsignedInt:
-                guard let uintPtr = rawPtr.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
-                memcpy(UnsafeMutableRawPointer(buffer.baseAddress!), uintPtr, MemoryLayout<UInt32>.stride * indexCount)
-                initializedCount = indexCount
-                break
-            default:
-                break
-            }
-        })
-    }
-    return indices
-}
 
 func packedUShort4Array(for accessor: GLTFAccessor) -> [SIMD4<UInt16>]? {
     if (accessor.componentType != .unsignedByte && accessor.componentType != .unsignedShort) || (accessor.dimension != .vector4) {
@@ -968,9 +932,7 @@ public class GLTFRealityKitLoader {
     func convert(primitive gltfPrimitive: GLTFPrimitive, materialIndex: Int = 0, skeletonID: String? = nil,
                  blendShapeNames: [String]) -> RealityKit.MeshResource.Part?
     {
-        if gltfPrimitive.primitiveType != .triangles {
-            return nil
-        }
+        guard let indexData = GLTFTriangleIndexDataForPrimitive(gltfPrimitive) else { return nil }
 
         let partName = nameGenerator.nextUniqueName(prefix: "Primitive")
         var part = MeshResource.Part(id: partName, materialIndex: materialIndex)
@@ -1045,13 +1007,8 @@ public class GLTFRealityKitLoader {
 
         // TODO: Support explicit bitangents and other user attributes?
 
-        if let indexAccessor = gltfPrimitive.indices, let indices = packedUInt32Array(for: indexAccessor) {
-            part.triangleIndices = MeshBuffers.TriangleIndices(indices)
-        } else {
-            let vertexCount = gltfPrimitive.attribute(forName: "POSITION")?.accessor.count ?? 0
-            let indices = [UInt32](UInt32(0)..<UInt32(vertexCount))
-            part.triangleIndices = MeshBuffers.TriangleIndices(indices)
-        }
+        let indices = indexData.withUnsafeBytes { Array($0.bindMemory(to: UInt32.self)) }
+        part.triangleIndices = MeshBuffers.TriangleIndices(indices)
 
         return part
     }
