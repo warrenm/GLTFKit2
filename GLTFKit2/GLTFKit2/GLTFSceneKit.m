@@ -243,37 +243,52 @@ static SCNGeometrySource *GLTFSCNGeometrySourceForAccessor(GLTFAccessor *accesso
         }
     }
 
-    // Prior to macOS 14.0 and iOS 17.0, hit-testing against nodes whose bone indices were in ushort format
-    // did not work for GPU-skinned meshes. On older platforms, we transform from ushort indices to uchar
-    // indices iff the transform is lossless (i.e., if all indices are < 256).
-    if (@available(macOS 14.0, iOS 17.0, *)) {
-    } else {
-        if ([semanticName isEqualToString:GLTFAttributeSemanticJoints0] &&
-            accessor.componentType == GLTFComponentTypeUnsignedShort)
-        {
-            size_t totalComponentCount = componentCount * accessor.count;
-            const uint16_t *ushortIndices = attrData.bytes;
-            BOOL canTransformLosslessly = YES;
+    if ([semanticName isEqualToString:GLTFAttributeSemanticJoints0]) {
+        size_t totalComponentCount = componentCount * accessor.count;
+        // SceneKit interprets byte-sized bone indices as signed values when skinning,
+        // so assets with more than 128 bones render incorrectly. Here we force bone
+        // indices to 16 bits when we detect a bone index >= 128.
+        if (bytesPerComponent == sizeof(uint8_t)) {
+            const uint8_t *indices = attrData.bytes;
             for (size_t i = 0; i < totalComponentCount; ++i) {
-                if (ushortIndices[i] > 255) {
-                    canTransformLosslessly = NO;
+                if (indices[i] > INT8_MAX) {
+                    NSMutableData *indexData = [NSMutableData dataWithLength:totalComponentCount * sizeof(uint16_t)];
+                    uint16_t *ushortIndices = indexData.mutableBytes;
+                    for (size_t j = 0; j < totalComponentCount; ++j) {
+                        ushortIndices[j] = indices[j];
+                    }
+                    attrData = indexData;
+                    bytesPerComponent = sizeof(uint16_t);
                     break;
                 }
             }
-            if (canTransformLosslessly) {
-                uint8_t *ucharIndices = malloc(totalComponentCount * sizeof(uint8_t));
-                for (size_t i = 0; i < totalComponentCount; ++i) {
-                    ucharIndices[i] = ushortIndices[i];
+        }
+
+        // However, on older platforms, hit-testing requires byte-sized bone indices,
+        // so we prefer them where possible without sacrificing correct skinning.
+        if (@available(macOS 14.0, iOS 17.0, *)) {
+        } else if (bytesPerComponent == sizeof(uint16_t)) {
+            const uint16_t *indices = attrData.bytes;
+            BOOL canUseByteIndices = YES;
+            for (size_t i = 0; i < totalComponentCount; ++i) {
+                if (indices[i] > INT8_MAX) {
+                    canUseByteIndices = NO;
+                    break;
                 }
-                attrData = [NSData dataWithBytesNoCopy:ucharIndices
-                                                length:totalComponentCount * sizeof(uint8_t)
-                                          freeWhenDone:YES];
+            }
+            if (canUseByteIndices) {
+                NSMutableData *indexData = [NSMutableData dataWithLength:totalComponentCount * sizeof(uint8_t)];
+                uint8_t *ucharIndices = indexData.mutableBytes;
+                for (size_t i = 0; i < totalComponentCount; ++i) {
+                    ucharIndices[i] = indices[i];
+                }
+                attrData = indexData;
                 bytesPerComponent = sizeof(uint8_t);
-                elementSize = bytesPerComponent * componentCount;
             } else {
-                GLTFLogWarning(@"[GLTFKit2] Could not transform bone indices from ushort to uchar losslessly; hit-testing may not work as expected");
+                GLTFLogWarning(@"[GLTFKit2] Bone indices exceed the range [0, 128); hit-testing may not work as expected");
             }
         }
+        elementSize = bytesPerComponent * componentCount;
     }
 
     return [SCNGeometrySource geometrySourceWithData:attrData
