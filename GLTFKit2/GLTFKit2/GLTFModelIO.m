@@ -1,6 +1,7 @@
 
 #import "GLTFModelIO.h"
 #import "GLTFLogging.h"
+#import "GLTFVertexAttributes.h"
 
 @interface MDLTextureFilter (GLTFCopyingExtensions)
 - (id)GLTF_copy;
@@ -127,34 +128,53 @@ static MDLMaterialTextureWrapMode GLTFMDLTextureWrapModeForMode(GLTFAddressMode 
     }
 }
 
-static MDLIndexBitDepth GLTFMDLIndexBitDepthForComponentType(GLTFComponentType type) {
-    switch (type) {
-        case GLTFComponentTypeUnsignedByte:
-            return MDLIndexBitDepthUInt8;
-        case GLTFComponentTypeUnsignedShort:
-            return MDLIndexBitDepthUInt16;
-        case GLTFComponentTypeUnsignedInt:
-            return MDLIndexBitDepthUInt32;
-        default:
-            return MDLIndexBitDepthInvalid;
+static MDLSubmesh *GLTFMDLSubmeshForPrimitive(GLTFPrimitive *primitive, MDLMaterial *material,
+                                               id<MDLMeshBufferAllocator> allocator) {
+    GLTFIndexLayout layout;
+    NSData *data = GLTFIndexDataForPrimitive(primitive, sizeof(uint8_t), &layout);
+    if (!data) {
+        return nil;
     }
-}
 
-static NSInteger GLTFMDLGeometryTypeForPrimitiveType(GLTFPrimitiveType type) {
-    switch (type) {
+    MDLGeometryType type;
+    switch (layout.primitiveType) {
         case GLTFPrimitiveTypePoints:
-            return MDLGeometryTypePoints;
+            type = MDLGeometryTypePoints;
+            break;
         case GLTFPrimitiveTypeLines:
-            return MDLGeometryTypeLines;
+            type = MDLGeometryTypeLines;
+            break;
         case GLTFPrimitiveTypeTriangles:
-            return MDLGeometryTypeTriangles;
+            type = MDLGeometryTypeTriangles;
+            break;
         case GLTFPrimitiveTypeTriangleStrip:
-            return MDLGeometryTypeTriangleStrips;
-        default:
-            // No support for line loops, line strips, or triangle fans.
-            // These should be retopologized before creating an MDLMesh/Submesh.
-            return -1;
+            type = MDLGeometryTypeTriangleStrips;
+            break;
+        default: return nil;
     }
+    MDLIndexBitDepth depth;
+    switch (layout.bytesPerIndex) {
+        case 1:
+            depth = MDLIndexBitDepthUInt8;
+            break;
+        case 2:
+            depth = MDLIndexBitDepthUInt16;
+            break;
+        case 4:
+            depth = MDLIndexBitDepthUInt32;
+            break;
+        default: return nil;
+    }
+    id<MDLMeshBuffer> buffer = [allocator newBufferWithData:data type:MDLMeshBufferTypeIndex];
+    if (!buffer) {
+        return nil;
+    }
+    return [[MDLSubmesh alloc] initWithName:primitive.name
+                               indexBuffer:buffer
+                                indexCount:data.length / layout.bytesPerIndex
+                                 indexType:depth
+                              geometryType:type
+                                  material:material];
 }
 
 static MDLVertexFormat GLTFMDLVertexFormatForAccessor(GLTFAccessor *accessor) {
@@ -443,23 +463,10 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
     for (GLTFMesh *mesh in asset.meshes) {
         NSMutableArray<MDLMesh *> *mdlMeshes = [NSMutableArray array];
         for (GLTFPrimitive *primitive in mesh.primitives) {
-            GLTFAccessor *indexAccessor = primitive.indices;
-            GLTFBufferView *indexBufferView = indexAccessor.bufferView;
-
-            assert(primitive.indices.componentType == GLTFComponentTypeUnsignedShort ||
-                   primitive.indices.componentType == GLTFComponentTypeUnsignedInt);
-            size_t indexSize = primitive.indices.componentType == GLTFComponentTypeUnsignedShort ? sizeof(UInt16) : sizeof(UInt32);
-            assert(indexBufferView.stride == 0 || indexBufferView.stride == indexSize);
-            NSData *indexData = GLTFPackedDataForAccessor(indexAccessor);
-            id<MDLMeshBuffer> mdlIndexBuffer = [bufferAllocator newBufferWithData:indexData type:MDLMeshBufferTypeIndex];
             MDLMaterial *material = materialsForIdentifiers[primitive.material.identifier];
-            MDLSubmesh *submesh = [[MDLSubmesh alloc] initWithName:primitive.name
-                                                       indexBuffer:mdlIndexBuffer
-                                                        indexCount:primitive.indices.count
-                                                         indexType:GLTFMDLIndexBitDepthForComponentType(primitive.indices.componentType)
-                                                      geometryType:GLTFMDLGeometryTypeForPrimitiveType(primitive.primitiveType)
-                                                          material:material];
-            
+            MDLSubmesh *submesh = GLTFMDLSubmeshForPrimitive(primitive, material, bufferAllocator);
+            if (!submesh) { continue; }
+
             MDLVertexDescriptor *vertexDescriptor = [MDLVertexDescriptor new];
             int attrIndex = 0;
             int vertexCount = 0;

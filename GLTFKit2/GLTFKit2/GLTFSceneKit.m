@@ -1,6 +1,7 @@
 
 #import "GLTFSceneKit.h"
 #import "GLTFLogging.h"
+#import "GLTFVertexAttributes.h"
 #import "GLTFWorkflowHelper.h"
 
 #import <SceneKit/ModelIO.h>
@@ -71,100 +72,26 @@ static SCNWrapMode GLTFSCNWrapModeForMode(GLTFAddressMode mode) {
     }
 }
 
-static NSData *GLTFLineIndexData(NSData *indices, size_t count, size_t width, BOOL closed) {
-    if (count < 2) { return nil; }
-    size_t lineCount = closed ? count : count - 1;
-    if (lineCount > SIZE_MAX / (2 * width)) { return nil; }
-    size_t length = lineCount * 2 * width;
-    uint8_t *lines = malloc(length);
-    if (!lines) { return nil; }
-
-    const uint8_t *source = indices.bytes;
-    for (size_t i = 0; i < count - 1; ++i) {
-        memcpy(lines + 2 * i * width, source + i * width, 2 * width);
+static SCNGeometryElement *GLTFSCNGeometryElementForPrimitive(GLTFPrimitive *primitive) {
+    GLTFIndexLayout layout;
+    NSData *indexData = GLTFIndexDataForPrimitive(primitive, sizeof(uint16_t), &layout);
+    if (!indexData) {
+        return nil;
     }
-    if (closed) {
-        memcpy(lines + length - 2 * width, source + (count - 1) * width, width);
-        memcpy(lines + length - width, source, width);
-    }
-    return [NSData dataWithBytesNoCopy:lines length:length freeWhenDone:YES];
-}
 
-static NSData *GLTFTriangleFanIndexData(NSData *indices, size_t count, size_t width) {
-    if (count < 3 || count - 2 > SIZE_MAX / (3 * width)) { return nil; }
-    size_t length = (count - 2) * 3 * width;
-    uint8_t *triangles = malloc(length);
-    if (!triangles) { return nil; }
-
-    const uint8_t *source = indices.bytes;
-    for (size_t i = 0; i < count - 2; ++i) {
-        uint8_t *triangle = triangles + 3 * i * width;
-        memcpy(triangle, source, width);
-        memcpy(triangle + width, source + (i + 1) * width, 2 * width);
-    }
-    return [NSData dataWithBytesNoCopy:triangles length:length freeWhenDone:YES];
-}
-
-static SCNGeometryElement *GLTFSCNGeometryElementForIndexData(NSData *indexData,
-                                                              NSInteger indexCount,
-                                                              size_t bytesPerIndex,
-                                                              GLTFPrimitive *primitive) {
-    // Expand implicit indices before converting strips, loops, or fans.
-    if (!primitive.indices) {
-        bytesPerIndex = sizeof(uint32_t);
-        if (indexCount > UINT32_MAX || indexCount > SIZE_MAX / bytesPerIndex) { return nil; }
-        size_t length = indexCount * bytesPerIndex;
-        uint32_t *indices = malloc(length);
-        if (!indices) { return nil; }
-        for (NSInteger i = 0; i < indexCount; ++i) {
-            indices[i] = (uint32_t)i;
-        }
-        indexData = [NSData dataWithBytesNoCopy:indices length:length freeWhenDone:YES];
-    }
-    if (indexCount > indexData.length / bytesPerIndex) { return nil; }
-
-    NSData *finalIndexData = indexData;
     SCNGeometryPrimitiveType primitiveType;
-    NSInteger primitiveCount;
-    switch (primitive.primitiveType) {
-        case GLTFPrimitiveTypePoints:
-            primitiveType = SCNGeometryPrimitiveTypePoint;
-            primitiveCount = indexCount;
-            break;
-        case GLTFPrimitiveTypeLines:
-            primitiveType = SCNGeometryPrimitiveTypeLine;
-            primitiveCount = indexCount / 2;
-            break;
-        case GLTFPrimitiveTypeLineLoop:
-        case GLTFPrimitiveTypeLineStrip: {
-            BOOL closed = primitive.primitiveType == GLTFPrimitiveTypeLineLoop;
-            primitiveType = SCNGeometryPrimitiveTypeLine;
-            primitiveCount = closed ? indexCount : indexCount - 1;
-            finalIndexData = GLTFLineIndexData(indexData, indexCount, bytesPerIndex, closed);
-            break;
-        }
-        case GLTFPrimitiveTypeTriangles:
-            primitiveType = SCNGeometryPrimitiveTypeTriangles;
-            primitiveCount = indexCount / 3;
-            break;
-        case GLTFPrimitiveTypeTriangleStrip:
-            primitiveType = SCNGeometryPrimitiveTypeTriangleStrip;
-            primitiveCount = indexCount - 2;
-            break;
-        case GLTFPrimitiveTypeTriangleFan:
-            primitiveType = SCNGeometryPrimitiveTypeTriangles;
-            primitiveCount = indexCount - 2;
-            finalIndexData = GLTFTriangleFanIndexData(indexData, indexCount, bytesPerIndex);
-            break;
-        default:
-            return nil;
+    switch (layout.primitiveType) {
+        case GLTFPrimitiveTypePoints:        primitiveType = SCNGeometryPrimitiveTypePoint; break;
+        case GLTFPrimitiveTypeLines:         primitiveType = SCNGeometryPrimitiveTypeLine; break;
+        case GLTFPrimitiveTypeTriangles:     primitiveType = SCNGeometryPrimitiveTypeTriangles; break;
+        case GLTFPrimitiveTypeTriangleStrip: primitiveType = SCNGeometryPrimitiveTypeTriangleStrip; break;
+        default: return nil;
     }
-    if (!finalIndexData || primitiveCount <= 0) { return nil; }
 
-    SCNGeometryElement *element = [SCNGeometryElement geometryElementWithData:finalIndexData
+    SCNGeometryElement *element = [SCNGeometryElement geometryElementWithData:indexData
                                                                 primitiveType:primitiveType
-                                                               primitiveCount:primitiveCount
-                                                                bytesPerIndex:bytesPerIndex];
+                                                               primitiveCount:layout.primitiveCount
+                                                                bytesPerIndex:layout.bytesPerIndex];
     if (primitiveType == SCNGeometryPrimitiveTypePoint) {
         // 3.9.7. Point and Line Materials: "Points and Lines SHOULD have widths of 1px in viewport space."
         element.minimumPointScreenSpaceRadius = 1.0;
@@ -253,17 +180,6 @@ static void GLTFConfigureSCNMaterialProperty(SCNMaterialProperty *property, GLTF
             property.mappingChannel = textureParams.transform.texCoord;
         }
     }
-}
-
-static NSData *GLTFPackedUInt16DataFromPackedUInt8(const UInt8 *bytes, size_t count) {
-    size_t bufferSize = sizeof(UInt16) * count;
-    UInt16 *shorts = malloc(bufferSize);
-    if (!shorts) { return nil; }
-    // This is begging to be parallelized. Can this be done with Accelerate?
-    for (size_t i = 0; i < count; ++i) {
-        shorts[i] = (UInt16)bytes[i];
-    }
-    return [NSData dataWithBytesNoCopy:shorts length:bufferSize freeWhenDone:YES];
 }
 
 static BOOL GLTFSCNNativelySupportsAccessor(GLTFAccessor *accessor, NSString *semanticName) {
@@ -808,33 +724,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
                     material = materials[overrideMaterialIndex];
                 }
             }
-            GLTFAccessor *accessor = primitive.indices;
-            NSInteger indexCount = accessor ? accessor.count : [primitive attributeForName:GLTFAttributeSemanticPosition].accessor.count;
-            if (indexCount <= 0) { continue; }
-            NSData *indexData = nil;
-            size_t indexSize = sizeof(uint32_t);
-            if (accessor) {
-                if (accessor.componentType != GLTFComponentTypeUnsignedByte &&
-                    accessor.componentType != GLTFComponentTypeUnsignedShort &&
-                    accessor.componentType != GLTFComponentTypeUnsignedInt) { continue; }
-                indexSize = GLTFBytesPerComponentForComponentType(accessor.componentType);
-                GLTFBufferView *view = accessor.bufferView;
-                NSData *buffer = view.buffer.data;
-                if (view.offset < 0 || view.offset > buffer.length ||
-                    view.length < 0 || view.length > buffer.length - view.offset ||
-                    accessor.offset < 0 || accessor.offset > view.length ||
-                    (view.stride && view.stride != indexSize) ||
-                    indexCount > (view.length - accessor.offset) / indexSize) { continue; }
-
-                const uint8_t *bytes = (const uint8_t *)buffer.bytes + view.offset + accessor.offset;
-                if (indexSize == 1) {
-                    indexData = GLTFPackedUInt16DataFromPackedUInt8(bytes, indexCount);
-                    indexSize = sizeof(uint16_t);
-                } else {
-                    indexData = [NSData dataWithBytesNoCopy:(void *)bytes length:indexCount * indexSize freeWhenDone:NO];
-                }
-            }
-            SCNGeometryElement *element = GLTFSCNGeometryElementForIndexData(indexData, indexCount, indexSize, primitive);
+            SCNGeometryElement *element = GLTFSCNGeometryElementForPrimitive(primitive);
             if (!element) { continue; }
             geometryElementForIdentifiers[primitive.identifier] = element;
 

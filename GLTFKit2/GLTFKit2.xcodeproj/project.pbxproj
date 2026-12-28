@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		83244B6B2ABA517F00ECA381 /* GLTFKTX2Support.h in Headers */ = {isa = PBXBuildFile; fileRef = 83244B692ABA517F00ECA381 /* GLTFKTX2Support.h */; };
 		83244B6C2ABA517F00ECA381 /* GLTFKTX2Support.m in Sources */ = {isa = PBXBuildFile; fileRef = 83244B6A2ABA517F00ECA381 /* GLTFKTX2Support.m */; };
+		832D98E830E2C16A0000467B /* GLTFVertexAttributes.h in Headers */ = {isa = PBXBuildFile; fileRef = 832D98E730E2C16A0000467B /* GLTFVertexAttributes.h */; };
 		833A50CD2BDEC39700184DA8 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 833A50CC2BDEC39700184DA8 /* PrivacyInfo.xcprivacy */; };
 		834AD60A25E1A3960010608A /* GLTFSceneKit.h in Headers */ = {isa = PBXBuildFile; fileRef = 834AD60825E1A3960010608A /* GLTFSceneKit.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		834AD60B25E1A3960010608A /* GLTFSceneKit.m in Sources */ = {isa = PBXBuildFile; fileRef = 834AD60925E1A3960010608A /* GLTFSceneKit.m */; };
@@ -35,6 +36,7 @@
 /* Begin PBXFileReference section */
 		83244B692ABA517F00ECA381 /* GLTFKTX2Support.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GLTFKTX2Support.h; sourceTree = "<group>"; };
 		83244B6A2ABA517F00ECA381 /* GLTFKTX2Support.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GLTFKTX2Support.m; sourceTree = "<group>"; };
+		832D98E730E2C16A0000467B /* GLTFVertexAttributes.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GLTFVertexAttributes.h; sourceTree = "<group>"; };
 		833A50CC2BDEC39700184DA8 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		834AD60825E1A3960010608A /* GLTFSceneKit.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GLTFSceneKit.h; sourceTree = "<group>"; };
 		834AD60925E1A3960010608A /* GLTFSceneKit.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GLTFSceneKit.m; sourceTree = "<group>"; };
@@ -125,6 +127,7 @@
 				83DA575526DEEAA9007B440E /* GLTFLogging.h */,
 				836F83D72AF01F650036AC4A /* GLTFMeshoptSupport.h */,
 				836F83D82AF01F650036AC4A /* GLTFMeshoptSupport.mm */,
+				832D98E730E2C16A0000467B /* GLTFVertexAttributes.h */,
 				83821E03280CF37600D4A11A /* GLTFWorkflowHelper.h */,
 				83821E04280CF37600D4A11A /* GLTFWorkflowHelper.m */,
 				83821E07280D01FA00D4A11A /* WorkflowShaders.txt */,
@@ -169,6 +172,7 @@
 				83DA575726DEEAA9007B440E /* GLTFLogging.h in Headers */,
 				836805A5277D3F6C00F3222A /* cgltf_write.h in Headers */,
 				83244B6B2ABA517F00ECA381 /* GLTFKTX2Support.h in Headers */,
+				832D98E830E2C16A0000467B /* GLTFVertexAttributes.h in Headers */,
 				834FF1D925C3BE51001887C2 /* GLTFAssetReader.h in Headers */,
 				83821E05280CF37600D4A11A /* GLTFWorkflowHelper.h in Headers */,
 				834AD60A25E1A3960010608A /* GLTFSceneKit.h in Headers */,
