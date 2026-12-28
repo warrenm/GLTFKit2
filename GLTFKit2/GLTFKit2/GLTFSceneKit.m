@@ -243,9 +243,35 @@ static SCNGeometrySource *GLTFSCNGeometrySourceForAccessor(GLTFAccessor *accesso
         }
     }
 
+    // Joint indices may be stored as unsigned bytes with values up to 255, but SceneKit does not skin
+    // correctly when byte indices exceed 127. Such indices are widened to ushorts.
+    if ([semanticName isEqualToString:GLTFAttributeSemanticJoints0] &&
+        accessor.componentType == GLTFComponentTypeUnsignedByte && bytesPerComponent == sizeof(uint8_t))
+    {
+        size_t totalComponentCount = componentCount * accessor.count;
+        const uint8_t *ucharIndices = attrData.bytes;
+        BOOL needsWidening = NO;
+        for (size_t i = 0; i < totalComponentCount; ++i) {
+            if (ucharIndices[i] > 127) {
+                needsWidening = YES;
+                break;
+            }
+        }
+        if (needsWidening) {
+            // Skinning correctly takes precedence over hit-testing on older platforms (see below).
+            if (@available(macOS 14.0, iOS 17.0, *)) {
+            } else {
+                GLTFLogWarning(@"[GLTFKit2] Bone indices above 127 require ushort format; hit-testing may not work as expected");
+            }
+            attrData = GLTFPackedUInt16DataFromPackedUInt8((UInt8 *)ucharIndices, totalComponentCount);
+            bytesPerComponent = sizeof(uint16_t);
+            elementSize = bytesPerComponent * componentCount;
+        }
+    }
+
     // Prior to macOS 14.0 and iOS 17.0, hit-testing against nodes whose bone indices were in ushort format
     // did not work for GPU-skinned meshes. On older platforms, we transform from ushort indices to uchar
-    // indices iff the transform is lossless (i.e., if all indices are < 256).
+    // indices iff SceneKit can skin with the result (i.e., if all indices are < 128).
     if (@available(macOS 14.0, iOS 17.0, *)) {
     } else {
         if ([semanticName isEqualToString:GLTFAttributeSemanticJoints0] &&
@@ -253,14 +279,14 @@ static SCNGeometrySource *GLTFSCNGeometrySourceForAccessor(GLTFAccessor *accesso
         {
             size_t totalComponentCount = componentCount * accessor.count;
             const uint16_t *ushortIndices = attrData.bytes;
-            BOOL canTransformLosslessly = YES;
+            BOOL canTransform = YES;
             for (size_t i = 0; i < totalComponentCount; ++i) {
-                if (ushortIndices[i] > 255) {
-                    canTransformLosslessly = NO;
+                if (ushortIndices[i] > 127) {
+                    canTransform = NO;
                     break;
                 }
             }
-            if (canTransformLosslessly) {
+            if (canTransform) {
                 uint8_t *ucharIndices = malloc(totalComponentCount * sizeof(uint8_t));
                 for (size_t i = 0; i < totalComponentCount; ++i) {
                     ucharIndices[i] = ushortIndices[i];
@@ -271,7 +297,7 @@ static SCNGeometrySource *GLTFSCNGeometrySourceForAccessor(GLTFAccessor *accesso
                 bytesPerComponent = sizeof(uint8_t);
                 elementSize = bytesPerComponent * componentCount;
             } else {
-                GLTFLogWarning(@"[GLTFKit2] Could not transform bone indices from ushort to uchar losslessly; hit-testing may not work as expected");
+                GLTFLogWarning(@"[GLTFKit2] Could not transform bone indices from ushort to uchar; hit-testing may not work as expected");
             }
         }
     }
