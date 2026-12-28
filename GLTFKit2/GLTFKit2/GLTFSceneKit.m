@@ -200,16 +200,6 @@ static SCNMaterial *GLTFMaterialForTextureCoordinateSets(SCNMaterial *material, 
     return mapped;
 }
 
-static NSData *GLTFPackedUInt16DataFromPackedUInt8(UInt8 *bytes, size_t count) {
-    size_t bufferSize = sizeof(UInt16) * count;
-    UInt16 *shorts = malloc(bufferSize);
-    // This is begging to be parallelized. Can this be done with Accelerate?
-    for (int i = 0; i < count; ++i) {
-        shorts[i] = (UInt16)bytes[i];
-    }
-    return [NSData dataWithBytesNoCopy:shorts length:bufferSize freeWhenDone:YES];
-}
-
 static BOOL GLTFSCNNativelySupportsAccessor(GLTFAccessor *accessor, NSString *semanticName) {
     if ([semanticName isEqualToString:GLTFAttributeSemanticPosition]) {
         return (accessor.componentType == GLTFComponentTypeFloat) && (accessor.dimension == GLTFValueDimensionVector3);
@@ -787,6 +777,10 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
                 morphTexCoordSets[primitive.identifier] = texCoordSets;
             }
             for (GLTFAttribute *attribute in attributes) {
+                // Ignore COLOR_n attributes that aren't COLOR_0, since they have no role in SceneKit
+                if ([attribute.name hasPrefix:@"COLOR_"] && ![attribute.name isEqual:GLTFAttributeSemanticColor0]) {
+                    continue;
+                }
                 if ([attribute.name isEqual:@"WEIGHTS_0"] || [attribute.name isEqual:@"JOINTS_0"]) {
                     // Omit joint indices and weights; these are stored later on the skinner
                     continue;

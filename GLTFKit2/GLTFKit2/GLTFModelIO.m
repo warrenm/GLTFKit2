@@ -505,25 +505,11 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
     for (GLTFMesh *mesh in asset.meshes) {
         NSMutableArray<MDLMesh *> *mdlMeshes = [NSMutableArray array];
         for (GLTFPrimitive *primitive in mesh.primitives) {
-            MDLMaterial *material = materialsForIdentifiers[primitive.material.identifier];
-            MDLSubmesh *submesh = GLTFMDLSubmeshForPrimitive(primitive, material, bufferAllocator);
-            if (!submesh) { continue; }
-
-            assert(primitive.indices.componentType == GLTFComponentTypeUnsignedShort ||
-                   primitive.indices.componentType == GLTFComponentTypeUnsignedInt);
-            size_t indexSize = primitive.indices.componentType == GLTFComponentTypeUnsignedShort ? sizeof(UInt16) : sizeof(UInt32);
-            assert(indexBufferView.stride == 0 || indexBufferView.stride == indexSize);
-            NSData *indexData = GLTFPackedDataForAccessor(indexAccessor);
-            id<MDLMeshBuffer> mdlIndexBuffer = [bufferAllocator newBufferWithData:indexData type:MDLMeshBufferTypeIndex];
             NSArray<NSNumber *> *texCoordSets;
             NSArray<GLTFAttribute *> *attributes = GLTFVertexAttributesForConversion(primitive, &texCoordSets);
             MDLMaterial *material = materialForPrimitive(primitive.material, texCoordSets);
-            MDLSubmesh *submesh = [[MDLSubmesh alloc] initWithName:primitive.name
-                                                       indexBuffer:mdlIndexBuffer
-                                                        indexCount:primitive.indices.count
-                                                         indexType:GLTFMDLIndexBitDepthForComponentType(primitive.indices.componentType)
-                                                      geometryType:GLTFMDLGeometryTypeForPrimitiveType(primitive.primitiveType)
-                                                          material:material];
+            MDLSubmesh *submesh = GLTFMDLSubmeshForPrimitive(primitive, material, bufferAllocator);
+            if (!submesh) { continue; }
             
             MDLVertexDescriptor *vertexDescriptor = [MDLVertexDescriptor new];
             int attrIndex = 0;
