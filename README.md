@@ -17,7 +17,7 @@ The GLTFKit2 Xcode project is completely self-contained and can be used to build
 
 ### Loading Assets
 
-To load a glTF 2.0 model, import `<GLTFKit2/GLTFKit2.h>` and use the `GLTFAsset` class. Since assets can take a while to load, prefer to use the async loading methods.
+To load a glTF model, import `<GLTFKit2/GLTFKit2.h>` and use the `GLTFAsset` class. Since assets can take a while to load, prefer to use the async loading methods.
 
 **Objective-C**:
 
@@ -67,19 +67,36 @@ Below is a checklist of glTF features and their current level of support.
 - [x] Import
 - [ ] Export
 
+#### Draft glTF 2.1
+
+GLTFKit2 supports the following draft features through the `GLTFAsset` API. The same loader continues to accept glTF 2.0 assets, including those that use the extension forms of features promoted to core in 2.1.
+
+- [x] Version negotiation using `asset.version` and `asset.minVersion`
+- [x] Features promoted from extensions
+    - [x] Node visibility (`KHR_node_visibility`)
+    - [x] Emissive strength (`KHR_materials_emissive_strength`)
+    - [x] Mesh quantization (`KHR_mesh_quantization`)
+    - [x] WebP textures (`EXT_texture_webp`)
+- [x] Discrete animation of node visibility (`visible`)
+- [x] Asset thumbnails (`asset.thumbnail`)
+- [x] Unique IDs mapped to JSON Pointers (`uniqueIds`)
+- [x] Non-sequential `TEXCOORD_n` and `COLOR_n` sets (e.g. `TEXCOORD_2` and `TEXCOORD_10` on the same primitive)
+- [x] Accessors with signed 32-bit integers, signed and unsigned 64-bit integers, and half- and double-precision floating-point components
+- [x] Accessor bounds that preserve 64-bit integer and double precision
+- [x] Reusable shapes (box, sphere, capsule, cylinder, plane, mesh, and convex mesh)
+- [x] Node bounding volumes with a shape and a node-local transform
+- [x] 64-bit GLBv3 containers and explicit buffer chunk references (`buffer.chunk`)
+- [x] External asset packaging
+    - [x] File references via local URIs, data URLs, and buffer views
+    - [x] File aliases for buffers, images, and nested file references
+    - [x] External asset instances attached to nodes
+
 #### Encodings
 - [x] JSON
 - [x] Binary (.glb)
-- [x] 64-bit GLBv3 containers (draft glTF 2.1)
-
-#### External Assets (draft glTF 2.1)
-- [x] File references via local URIs, data URLs, and buffer views
-- [x] File aliases for buffers, images, and nested file references
-- [x] External asset instances attached to nodes
 
 #### Buffer Storage
 - [x] External references (`buffer.uri`)
-- [x] Explicit GLB chunk references (`buffer.chunk`, draft glTF 2.1)
 - [x] Base-64 encoded buffers
 
 #### Well-Known Vertex Accessor Semantics
@@ -90,7 +107,6 @@ Below is a checklist of glTF features and their current level of support.
 - [x] TEXCOORD_0
 - [x] TEXCOORD_1
 - [x] COLOR_0
-- [x] Non-sequential TEXCOORD_n and COLOR_n sets (draft glTF 2.1)
 - [x] JOINTS_0
 - [x] WEIGHTS_0
 
@@ -106,7 +122,6 @@ Below is a checklist of glTF features and their current level of support.
 All seven primitive types are supported by the glTF loader and the SceneKit and Model I/O converters. The RealityKit mesh converter supports triangles, triangle strips, and triangle fans.
 
 #### Images
-- [x] Asset thumbnails (draft glTF 2.1)
 - [x] External image references (`image.uri`)
 - [x] Base-64 encoded images
 - [x] PNG
@@ -146,7 +161,6 @@ All seven primitive types are supported by the glTF loader and the SceneKit and 
 - [x] Rotation animations
 - [x] Scale animations
 - [x] Morph target weight animations
-- [x] Visibility animations (draft glTF 2.1)
 - [x] Linear interpolation
 - [x] Discrete animations
 - [x] Cubic spline interpolation
@@ -190,7 +204,7 @@ All seven primitive types are supported by the glTF loader and the SceneKit and 
 
  Extension support indicates that an extension's features are available as first-class objects through the `GLTFAsset` API. Not all features are available after an asset is bridged to another framework (e.g. SceneKit) that does not have support for such features. In particular, no Apple-provided rendering engine supports transmission or volume rendering at this time.
 
- The SceneKit converter samples cubic interpolating curves at 30 Hz or higher. The RealityKit converter samples linear, step, and cubic spline channels at 30 Hz or higher. On supported platforms, the RealityKit converter imports morph target position deltas and applies node weights, but normal and tangent deltas are ignored.
+ The SceneKit converter samples cubic interpolating curves at 30 Hz or higher. The RealityKit converter samples transform and morph weight channels at 30 Hz or higher. On supported platforms, the RealityKit converter imports morph target position deltas and applies node weights, but normal and tangent deltas are ignored.
 
 ### Conformance
 
