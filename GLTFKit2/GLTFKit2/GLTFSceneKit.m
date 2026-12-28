@@ -71,158 +71,95 @@ static SCNWrapMode GLTFSCNWrapModeForMode(GLTFAddressMode mode) {
     }
 }
 
-static NSData *GLTFLineIndexDataForLineLoopIndexData(NSData *_Nonnull lineLoopIndexData,
-                                                     int lineLoopIndexCount,
-                                                     int bytesPerIndex) {
-    if (lineLoopIndexCount < 2) {
-        return nil;
+static NSData *GLTFLineIndexData(NSData *indices, size_t count, size_t width, BOOL closed) {
+    if (count < 2) { return nil; }
+    size_t lineCount = closed ? count : count - 1;
+    if (lineCount > SIZE_MAX / (2 * width)) { return nil; }
+    size_t length = lineCount * 2 * width;
+    uint8_t *lines = malloc(length);
+    if (!lines) { return nil; }
+
+    const uint8_t *source = indices.bytes;
+    for (size_t i = 0; i < count - 1; ++i) {
+        memcpy(lines + 2 * i * width, source + i * width, 2 * width);
     }
-
-    int lineIndexCount = 2 * lineLoopIndexCount;
-    size_t bufferSize = lineIndexCount * bytesPerIndex;
-    unsigned char *lineIndices = malloc(bufferSize);
-    unsigned char *lineIndicesCursor = lineIndices;
-    unsigned char *lineLoopIndices = (unsigned char *)lineLoopIndexData.bytes;
-
-    // Create a line from the last index element to the first index element.
-    int lastLineIndexOffset = (lineIndexCount - 1) * bytesPerIndex;
-    memcpy(lineIndicesCursor, lineLoopIndices, bytesPerIndex);
-    memcpy(lineIndicesCursor + lastLineIndexOffset, lineLoopIndices, bytesPerIndex);
-    lineIndicesCursor += bytesPerIndex;
-
-    // Duplicate indices in-between to fill in the loop.
-    for (int i = 1; i < lineLoopIndexCount; ++i) {
-        memcpy(lineIndicesCursor, lineLoopIndices + (i * bytesPerIndex), bytesPerIndex);
-        lineIndicesCursor += bytesPerIndex;
-        memcpy(lineIndicesCursor, lineLoopIndices + (i * bytesPerIndex), bytesPerIndex);
-        lineIndicesCursor += bytesPerIndex;
+    if (closed) {
+        memcpy(lines + length - 2 * width, source + (count - 1) * width, width);
+        memcpy(lines + length - width, source, width);
     }
-
-    return [NSData dataWithBytesNoCopy:lineIndices
-                                length:bufferSize
-                          freeWhenDone:YES];
+    return [NSData dataWithBytesNoCopy:lines length:length freeWhenDone:YES];
 }
 
-static NSData *GLTFLineIndexDataForLineStripIndexData(NSData *_Nonnull lineStripIndexData,
-                                                      int lineStripIndexCount,
-                                                      int bytesPerIndex) {
-    if (lineStripIndexCount < 2) {
-        return nil;
+static NSData *GLTFTriangleFanIndexData(NSData *indices, size_t count, size_t width) {
+    if (count < 3 || count - 2 > SIZE_MAX / (3 * width)) { return nil; }
+    size_t length = (count - 2) * 3 * width;
+    uint8_t *triangles = malloc(length);
+    if (!triangles) { return nil; }
+
+    const uint8_t *source = indices.bytes;
+    for (size_t i = 0; i < count - 2; ++i) {
+        uint8_t *triangle = triangles + 3 * i * width;
+        memcpy(triangle, source, width);
+        memcpy(triangle + width, source + (i + 1) * width, 2 * width);
     }
-
-    int lineIndexCount = 2 * (lineStripIndexCount - 1);
-    size_t bufferSize = lineIndexCount * bytesPerIndex;
-    unsigned char *lineIndices = malloc(bufferSize);
-    unsigned char *lineIndicesCursor = lineIndices;
-    unsigned char *lineStripIndices = (unsigned char *)lineStripIndexData.bytes;
-
-    // Place the first and last indices.
-    int lastLineIndexOffset = (lineIndexCount - 1) * bytesPerIndex;
-    int lastLineStripIndexOffset = (lineStripIndexCount - 1) * bytesPerIndex;
-    memcpy(lineIndicesCursor, lineStripIndices, bytesPerIndex);
-    memcpy(lineIndicesCursor + lastLineIndexOffset,
-           lineStripIndices + lastLineStripIndexOffset,
-           bytesPerIndex);
-    lineIndicesCursor += bytesPerIndex;
-
-    // Duplicate all indices in-between.
-    for (int i = 1; i < lineStripIndexCount; ++i) {
-        memcpy(lineIndicesCursor, lineStripIndices + (i * bytesPerIndex), bytesPerIndex);
-        lineIndicesCursor += bytesPerIndex;
-        memcpy(lineIndicesCursor, lineStripIndices + (i * bytesPerIndex), bytesPerIndex);
-        lineIndicesCursor += bytesPerIndex;
-    }
-
-    return [NSData dataWithBytesNoCopy:lineIndices
-                                length:bufferSize
-                          freeWhenDone:YES];
-}
-
-static NSData *GLTFTrianglesIndexDataForTriangleFanIndexData(NSData *_Nonnull triangleFanIndexData,
-                                                             int triangleFanIndexCount,
-                                                             int bytesPerIndex) {
-    if (triangleFanIndexCount < 3) {
-        return nil;
-    }
-
-    int trianglesIndexCount = 3 * (triangleFanIndexCount - 2);
-    size_t bufferSize = trianglesIndexCount * bytesPerIndex;
-    unsigned char *trianglesIndices = malloc(bufferSize);
-    unsigned char *trianglesIndicesCursor = trianglesIndices;
-    unsigned char *triangleFanIndices = (unsigned char *)triangleFanIndexData.bytes;
-
-    for (int i = 1; i < triangleFanIndexCount; ++i) {
-        memcpy(trianglesIndicesCursor, triangleFanIndices, bytesPerIndex);
-        trianglesIndicesCursor += bytesPerIndex;
-        memcpy(trianglesIndicesCursor, triangleFanIndices + (i * bytesPerIndex), 2 * bytesPerIndex);
-        trianglesIndicesCursor += 2 * bytesPerIndex;
-    }
-
-    return [NSData dataWithBytesNoCopy:trianglesIndices
-                                length:bufferSize
-                          freeWhenDone:YES];
+    return [NSData dataWithBytesNoCopy:triangles length:length freeWhenDone:YES];
 }
 
 static SCNGeometryElement *GLTFSCNGeometryElementForIndexData(NSData *indexData,
-                                                              int indexCount,
-                                                              int bytesPerIndex,
+                                                              NSInteger indexCount,
+                                                              size_t bytesPerIndex,
                                                               GLTFPrimitive *primitive) {
+    // Expand implicit indices before converting strips, loops, or fans.
+    if (!primitive.indices) {
+        bytesPerIndex = sizeof(uint32_t);
+        if (indexCount > UINT32_MAX || indexCount > SIZE_MAX / bytesPerIndex) { return nil; }
+        size_t length = indexCount * bytesPerIndex;
+        uint32_t *indices = malloc(length);
+        if (!indices) { return nil; }
+        for (NSInteger i = 0; i < indexCount; ++i) {
+            indices[i] = (uint32_t)i;
+        }
+        indexData = [NSData dataWithBytesNoCopy:indices length:length freeWhenDone:YES];
+    }
+    if (indexCount > indexData.length / bytesPerIndex) { return nil; }
+
     NSData *finalIndexData = indexData;
     SCNGeometryPrimitiveType primitiveType;
-    int primitiveCount;
+    NSInteger primitiveCount;
     switch (primitive.primitiveType) {
-        case GLTFPrimitiveTypeInvalid:
-            GLTFLogError(@"[GLTFKit2] Encountered primitive with invalid type. Will not create geometry element");
-            return nil;
         case GLTFPrimitiveTypePoints:
             primitiveType = SCNGeometryPrimitiveTypePoint;
             primitiveCount = indexCount;
             break;
         case GLTFPrimitiveTypeLines:
-            primitiveCount = indexCount / 2;
             primitiveType = SCNGeometryPrimitiveTypeLine;
+            primitiveCount = indexCount / 2;
             break;
         case GLTFPrimitiveTypeLineLoop:
-            primitiveCount = indexCount;
+        case GLTFPrimitiveTypeLineStrip: {
+            BOOL closed = primitive.primitiveType == GLTFPrimitiveTypeLineLoop;
             primitiveType = SCNGeometryPrimitiveTypeLine;
-            if (indexData) {
-                finalIndexData = GLTFLineIndexDataForLineLoopIndexData(indexData, indexCount, bytesPerIndex);
-            }
+            primitiveCount = closed ? indexCount : indexCount - 1;
+            finalIndexData = GLTFLineIndexData(indexData, indexCount, bytesPerIndex, closed);
             break;
-        case GLTFPrimitiveTypeLineStrip:
-            primitiveCount = indexCount - 1;
-            primitiveType = SCNGeometryPrimitiveTypeLine;
-            if (indexData) {
-                finalIndexData = GLTFLineIndexDataForLineStripIndexData(indexData, indexCount, bytesPerIndex);
-            }
-            break;
+        }
         case GLTFPrimitiveTypeTriangles:
-            primitiveCount = indexCount / 3;
             primitiveType = SCNGeometryPrimitiveTypeTriangles;
+            primitiveCount = indexCount / 3;
             break;
         case GLTFPrimitiveTypeTriangleStrip:
-            primitiveCount = indexCount - 2; // TODO: Handle primitive restart?
             primitiveType = SCNGeometryPrimitiveTypeTriangleStrip;
+            primitiveCount = indexCount - 2;
             break;
         case GLTFPrimitiveTypeTriangleFan:
-            primitiveCount = indexCount - 2;
             primitiveType = SCNGeometryPrimitiveTypeTriangles;
-            if (indexData) {
-                finalIndexData = GLTFTrianglesIndexDataForTriangleFanIndexData(indexData, indexCount, bytesPerIndex);
-            }
+            primitiveCount = indexCount - 2;
+            finalIndexData = GLTFTriangleFanIndexData(indexData, indexCount, bytesPerIndex);
             break;
+        default:
+            return nil;
     }
-
-    if (finalIndexData.bytes == NULL) {
-        // Last resort. If we never had index data to begin with, fix up with an array of sequential indices
-        bytesPerIndex = 4;
-        size_t indexBufferLength = indexCount * bytesPerIndex;
-        uint32_t *indexStorage = (uint32_t *)malloc(indexCount * bytesPerIndex);
-        for (int i = 0; i < indexCount; ++i) {
-            indexStorage[i] = i;
-        }
-        finalIndexData = [NSData dataWithBytesNoCopy:indexStorage length:indexBufferLength freeWhenDone:YES];
-    }
+    if (!finalIndexData || primitiveCount <= 0) { return nil; }
 
     SCNGeometryElement *element = [SCNGeometryElement geometryElementWithData:finalIndexData
                                                                 primitiveType:primitiveType
@@ -318,11 +255,12 @@ static void GLTFConfigureSCNMaterialProperty(SCNMaterialProperty *property, GLTF
     }
 }
 
-static NSData *GLTFPackedUInt16DataFromPackedUInt8(UInt8 *bytes, size_t count) {
+static NSData *GLTFPackedUInt16DataFromPackedUInt8(const UInt8 *bytes, size_t count) {
     size_t bufferSize = sizeof(UInt16) * count;
     UInt16 *shorts = malloc(bufferSize);
+    if (!shorts) { return nil; }
     // This is begging to be parallelized. Can this be done with Accelerate?
-    for (int i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         shorts[i] = (UInt16)bytes[i];
     }
     return [NSData dataWithBytesNoCopy:shorts length:bufferSize freeWhenDone:YES];
@@ -856,12 +794,6 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
     NSMutableDictionary <NSUUID *, SCNGeometryElement *> *geometryElementForIdentifiers = [NSMutableDictionary dictionary];
     for (GLTFMesh *mesh in self.asset.meshes) {
         for (GLTFPrimitive *primitive in mesh.primitives) {
-            int vertexCount = 0;
-            GLTFAttribute *positionAttribute = [primitive attributeForName:GLTFAttributeSemanticPosition];
-            GLTFAccessor *positionAccessor = positionAttribute.accessor;
-            if (positionAccessor != nil) {
-                vertexCount = (int)positionAccessor.count;
-            }
             SCNMaterial *material = nil;
             if (primitive.material) {
                 NSInteger materialIndex = [self.asset.materials indexOfObject:primitive.material];
@@ -876,41 +808,38 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
                     material = materials[overrideMaterialIndex];
                 }
             }
+            GLTFAccessor *accessor = primitive.indices;
+            NSInteger indexCount = accessor ? accessor.count : [primitive attributeForName:GLTFAttributeSemanticPosition].accessor.count;
+            if (indexCount <= 0) { continue; }
             NSData *indexData = nil;
-            int indexSize = 1;
-            int indexCount = vertexCount; // If we're not indexed (determined below), our "index" count is our vertex count
-            if (primitive.indices) {
-                GLTFAccessor *indexAccessor = primitive.indices;
-                GLTFBufferView *indexBufferView = indexAccessor.bufferView;
-                assert(indexBufferView.stride == 0 || indexBufferView.stride == indexSize);
-                GLTFBuffer *indexBuffer = indexBufferView.buffer;
-                indexCount = (int)primitive.indices.count;
-                if((indexAccessor.componentType == GLTFComponentTypeUnsignedShort) ||
-                   (indexAccessor.componentType == GLTFComponentTypeUnsignedInt))
-                {
-                    indexSize = indexAccessor.componentType == GLTFComponentTypeUnsignedInt ? sizeof(UInt32) : sizeof(UInt16);
-                    indexData = [NSData dataWithBytesNoCopy:(void *)indexBuffer.data.bytes + indexBufferView.offset + indexAccessor.offset
-                                                     length:indexCount * indexSize
-                                               freeWhenDone:NO];
-                }
-                else
-                {
-                    assert(indexAccessor.componentType == GLTFComponentTypeUnsignedByte);
-                    // We don't directly support 8-bit indices, but converting them is simple enough
-                    indexSize = sizeof(UInt16);
-                    void *bufferViewBaseAddr = (void *)indexBuffer.data.bytes + indexBufferView.offset;
-                    indexData = GLTFPackedUInt16DataFromPackedUInt8(bufferViewBaseAddr + indexAccessor.offset, indexCount);
+            size_t indexSize = sizeof(uint32_t);
+            if (accessor) {
+                if (accessor.componentType != GLTFComponentTypeUnsignedByte &&
+                    accessor.componentType != GLTFComponentTypeUnsignedShort &&
+                    accessor.componentType != GLTFComponentTypeUnsignedInt) { continue; }
+                indexSize = GLTFBytesPerComponentForComponentType(accessor.componentType);
+                GLTFBufferView *view = accessor.bufferView;
+                NSData *buffer = view.buffer.data;
+                if (view.offset < 0 || view.offset > buffer.length ||
+                    view.length < 0 || view.length > buffer.length - view.offset ||
+                    accessor.offset < 0 || accessor.offset > view.length ||
+                    (view.stride && view.stride != indexSize) ||
+                    indexCount > (view.length - accessor.offset) / indexSize) { continue; }
+
+                const uint8_t *bytes = (const uint8_t *)buffer.bytes + view.offset + accessor.offset;
+                if (indexSize == 1) {
+                    indexData = GLTFPackedUInt16DataFromPackedUInt8(bytes, indexCount);
+                    indexSize = sizeof(uint16_t);
+                } else {
+                    indexData = [NSData dataWithBytesNoCopy:(void *)bytes length:indexCount * indexSize freeWhenDone:NO];
                 }
             }
             SCNGeometryElement *element = GLTFSCNGeometryElementForIndexData(indexData, indexCount, indexSize, primitive);
+            if (!element) { continue; }
             geometryElementForIdentifiers[primitive.identifier] = element;
 
             NSMutableArray *geometrySources = [NSMutableArray array];
             for (GLTFAttribute *attribute in primitive.attributes) {
-                // TODO: Retopologize geometry source if geometry element's data is `nil`.
-                // For primitive types not supported by SceneKit (line loops, line strips, triangle
-                // fans), we retopologize the primitive's indices. However, if they aren't present,
-                // we need to adjust the vertex data.
                 if ([attribute.name isEqual:@"WEIGHTS_0"] || [attribute.name isEqual:@"JOINTS_0"]) {
                     // Omit joint indices and weights; these are stored later on the skinner
                     continue;
@@ -1057,6 +986,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
                 GLTFPrimitive *primitive = primitives[i];
                 SCNNode *geometryNode = geometryNodes[i];
                 geometryNode.geometry = geometryForIdentifiers[primitive.identifier];
+                if (!geometryNode.geometry) { continue; }
 
                 if (primitive.targets.count > 0) {
                     // If the base mesh doesn't contain normals, use Model I/O to generate them
@@ -1127,6 +1057,7 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
             NSArray *ibmValues = GLTFSCNMatrix4ArrayFromAccessor(node.skin.inverseBindMatrices);
             for (int i = 0; i < geometryNodes.count; ++i) {
                 SCNNode *skinnedNode = geometryNodes[i];
+                if (!skinnedNode.geometry) { continue; }
                 GLTFPrimitive *sourcePrimitive = node.mesh.primitives[i];
                 GLTFAttribute *weightsAttribute = [sourcePrimitive attributeForName:GLTFAttributeSemanticWeights0];
                 SCNGeometrySource *boneWeights = GLTFSCNGeometrySourceForAccessor(weightsAttribute.accessor, 
