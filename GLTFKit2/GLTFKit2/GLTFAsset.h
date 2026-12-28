@@ -216,6 +216,8 @@ GLTFKIT2_EXPORT
 
 @end
 
+/// Returns packed UInt32 triangle-list indices for a triangle-based primitive.
+extern NSData *_Nullable GLTFTriangleIndexDataForPrimitive(GLTFPrimitive *primitive);
 extern NSData *GLTFPackedDataForAccessor(GLTFAccessor * accessor);
 extern NSData *GLTFTransformPackedDataToFloat(NSData *sourceData, GLTFAccessor *sourceAccessor);
 
