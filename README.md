@@ -87,13 +87,15 @@ Below is a checklist of glTF features and their current level of support.
 - [x] WEIGHTS_0
 
 #### Primitive Types
-- [ ] Points
-- [ ] Lines
-- [ ] Line Loop
-- [ ] Line Strip
+- [x] Points
+- [x] Lines
+- [x] Line Loop
+- [x] Line Strip
 - [x] Triangles
 - [x] Triangle Strip
-- [ ] Triangle Fan
+- [x] Triangle Fan
+
+All seven primitive types are supported by the glTF loader and the SceneKit and Model I/O converters. The RealityKit mesh converter supports triangles, triangle strips, and triangle fans.
 
 #### Images
 - [x] External image references (`image.uri`)
