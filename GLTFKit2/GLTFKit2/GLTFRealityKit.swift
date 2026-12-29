@@ -35,42 +35,6 @@ fileprivate func alignUp(_ value: Int, _ alignment: Int = 16) -> Int {
     return (value + alignment - 1) & ~(alignment - 1)
 }
 
-func packedStride(for accessor: GLTFAccessor) -> Int {
-    var size = 0
-    switch accessor.componentType {
-    case .byte: fallthrough
-    case .unsignedByte:
-        size = 1
-    case .short: fallthrough
-    case .unsignedShort: fallthrough
-    case .halfFloat:
-        size = 2
-    case .int: fallthrough
-    case .unsignedInt: fallthrough
-    case .float:
-        size = 4
-    case .int64: fallthrough
-    case .unsignedInt64: fallthrough
-    case .double:
-        size = 8
-    default:
-        break
-    }
-    switch accessor.dimension {
-    case .scalar:
-        break
-    case .vector2:
-        size *= 2
-    case .vector3:
-        size *= 3
-    case .vector4:
-        size *= 4
-    default:
-        break
-    }
-    return size
-}
-
 func packedFloatArray(for accessor: GLTFAccessor) -> [Float]? {
     if accessor.dimension != .scalar { return nil }
     if accessor.componentType != .float {
@@ -135,60 +99,23 @@ func packedFloat3Array(for accessor: GLTFAccessor) -> [SIMD3<Float>]? {
 }
 
 func packedQuatfArray(for accessor: GLTFAccessor) -> [simd_quatf]? {
-    if accessor.dimension != .vector4 {
-        return nil
-    }
-    if accessor.componentType != .float {
-        print("[GLTFKit2] Unsupported quaternion component type: \(accessor.componentType). Please file an issue if you see this message.")
-        return nil
-    }
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data else { return nil }
-    let vertexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let elementStride = (bufferView.stride != 0) ? bufferView.stride : packedStride(for: accessor)
-    let vectors = [simd_quatf](unsafeUninitializedCapacity: vertexCount) { buffer, initializedCount in
-        bufferData.withUnsafeBytes { rawPtr in
-            guard let basePtr = rawPtr.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
-            for v in 0..<vertexCount {
-                let elementPtr = basePtr.advanced(by: elementStride * v).bindMemory(to: Float.self, capacity: 4)
-                buffer[v] = simd_quaternion(elementPtr[0], elementPtr[1], elementPtr[2], elementPtr[3])
-            }
-            initializedCount = vertexCount
-        }
-    }
-    return vectors
+    return packedFloat4Array(for: accessor)?.map { simd_quatf(vector: $0) }
 }
 
 func packedFloat4Array(for accessor: GLTFAccessor) -> [SIMD4<Float>]? {
-    if accessor.dimension != .vector4 {
+    guard accessor.dimension == .vector4 else { return nil }
+    switch accessor.componentType {
+    case .float:
+        break
+    case .byte, .unsignedByte, .short, .unsignedShort:
+        guard accessor.isNormalized else { return nil }
+    default:
         return nil
     }
-    if accessor.componentType != .float {
-        print("[GLTFKit2] Unsupported component type for conversion to packed float4 array: \(accessor.componentType). Please file an issue if you see this message.")
-        return nil
-    }
-
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data else { return nil }
-
-    let vertexCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let elementStride = (bufferView.stride != 0) ? bufferView.stride : packedStride(for: accessor)
-    let vectors = [SIMD4<Float>](unsafeUninitializedCapacity: vertexCount) { buffer, initializedCount in
-        bufferData.withUnsafeBytes { rawPtr in
-            guard let basePtr = rawPtr.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
-            for v in 0..<vertexCount {
-                let elementPtr = basePtr.advanced(by: elementStride * v).bindMemory(to: Float.self, capacity: 4)
-                buffer[v] = SIMD4(elementPtr[0], elementPtr[1], elementPtr[2], elementPtr[3])
-            }
-            initializedCount = vertexCount
-        }
-    }
-    return vectors
+    let data = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
+    guard data.count == accessor.count * MemoryLayout<SIMD4<Float>>.stride else { return nil }
+    return data.withUnsafeBytes { Array($0.bindMemory(to: SIMD4<Float>.self)) }
 }
-
-
 
 func packedUShort4Array(for accessor: GLTFAccessor) -> [SIMD4<UInt16>]? {
     if (accessor.componentType != .unsignedByte && accessor.componentType != .unsignedShort) || (accessor.dimension != .vector4) {
