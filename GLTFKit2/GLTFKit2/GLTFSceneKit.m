@@ -245,21 +245,22 @@ static SCNGeometrySource *GLTFSCNGeometrySourceForAccessor(GLTFAccessor *accesso
 
     if ([semanticName isEqualToString:GLTFAttributeSemanticJoints0]) {
         size_t totalComponentCount = componentCount * accessor.count;
-        // SceneKit interprets byte-sized bone indices as signed values when skinning,
-        // so assets with more than 128 bones render incorrectly. Here we force bone
-        // indices to 16 bits when we detect a bone index >= 128.
-        if (bytesPerComponent == sizeof(uint8_t)) {
-            const uint8_t *indices = attrData.bytes;
-            for (size_t i = 0; i < totalComponentCount; ++i) {
-                if (indices[i] > INT8_MAX) {
-                    NSMutableData *indexData = [NSMutableData dataWithLength:totalComponentCount * sizeof(uint16_t)];
-                    uint16_t *ushortIndices = indexData.mutableBytes;
-                    for (size_t j = 0; j < totalComponentCount; ++j) {
-                        ushortIndices[j] = indices[j];
+        // Starting with the 27-series OS releases, SceneKit interprets byte-sized bone
+        // indices as signed values. We widen to 16-bit values when any index exceeds 127.
+        if (@available(macOS 27.0, iOS 27.0, macCatalyst 27.0, tvOS 27.0, visionOS 27.0, *)) {
+            if (bytesPerComponent == sizeof(uint8_t)) {
+                const uint8_t *indices = attrData.bytes;
+                for (size_t i = 0; i < totalComponentCount; ++i) {
+                    if (indices[i] > INT8_MAX) {
+                        NSMutableData *indexData = [NSMutableData dataWithLength:totalComponentCount * sizeof(uint16_t)];
+                        uint16_t *ushortIndices = indexData.mutableBytes;
+                        for (size_t j = 0; j < totalComponentCount; ++j) {
+                            ushortIndices[j] = indices[j];
+                        }
+                        attrData = indexData;
+                        bytesPerComponent = sizeof(uint16_t);
+                        break;
                     }
-                    attrData = indexData;
-                    bytesPerComponent = sizeof(uint16_t);
-                    break;
                 }
             }
         }
@@ -271,7 +272,7 @@ static SCNGeometrySource *GLTFSCNGeometrySourceForAccessor(GLTFAccessor *accesso
             const uint16_t *indices = attrData.bytes;
             BOOL canUseByteIndices = YES;
             for (size_t i = 0; i < totalComponentCount; ++i) {
-                if (indices[i] > INT8_MAX) {
+                if (indices[i] > UINT8_MAX) {
                     canUseByteIndices = NO;
                     break;
                 }
@@ -285,7 +286,7 @@ static SCNGeometrySource *GLTFSCNGeometrySourceForAccessor(GLTFAccessor *accesso
                 attrData = indexData;
                 bytesPerComponent = sizeof(uint8_t);
             } else {
-                GLTFLogWarning(@"[GLTFKit2] Bone indices exceed the range [0, 128); hit-testing may not work as expected");
+                GLTFLogWarning(@"[GLTFKit2] Bone indices exceed the range [0, 256); hit-testing may not work as expected");
             }
         }
         elementSize = bytesPerComponent * componentCount;
