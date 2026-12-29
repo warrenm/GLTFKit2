@@ -540,7 +540,6 @@ fileprivate extension GLTFTransformSampler {
 
 @available(macOS 12.0, iOS 15.0, tvOS 26.0, *)
 public class GLTFRealityKitLoader {
-
 #if os(macOS)
     let colorSpace = NSColorSpace(cgColorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!)!
 #else
@@ -549,6 +548,8 @@ public class GLTFRealityKitLoader {
     private let nameGenerator = UniqueNameGenerator()
 
     private var nodePaths = [UUID : BindTarget.EntityPath]()
+    private var siblingNames = [UUID? : Set<String>]()
+
     private struct SkinBinding {
         let path: BindTarget.EntityPath
         let joints: [GLTFNode]
@@ -556,10 +557,7 @@ public class GLTFRealityKitLoader {
     }
     private var skinBindings = [SkinBinding]()
 
-    private func sceneMatrix(_ node: GLTFNode?) -> simd_float4x4 {
-        guard let node else { return matrix_identity_float4x4 }
-        return sceneMatrix(node.parent) * node.matrix
-    }
+    private var animationNames = Set<String>()
 
     public static func load(from url: URL) async throws -> RealityKit.Entity {
         let asset = try GLTFAsset(url: url)
@@ -605,7 +603,15 @@ public class GLTFRealityKitLoader {
         }
 
         if #available(macOS 14.0, iOS 17.0, visionOS 2.0, *) {
-            for animation in asset?.animations ?? [] {
+            var animations = asset?.animations ?? []
+            var pendingNodes = scene.nodes
+            while let node = pendingNodes.popLast() {
+                if let instance = node.externalAssetInstance, instance.defaultScene != nil {
+                    animations += instance.animations
+                }
+                pendingNodes.append(contentsOf: node.childNodes)
+            }
+            for animation in animations {
                 let rkAnimation = try? convert(animation: animation)
                 rkAnimation?.store(in: rootEntity)
             }
@@ -614,14 +620,30 @@ public class GLTFRealityKitLoader {
         return rootEntity
     }
 
+    private func uniqueName(_ name: String, usedNames: inout Set<String>) -> String {
+        var candidate = name
+        var suffix = 1
+        while !usedNames.insert(candidate).inserted {
+            candidate = "\(name)_\(suffix)"
+            suffix += 1
+        }
+        return candidate
+    }
+
+    private func sceneMatrix(_ node: GLTFNode?) -> simd_float4x4 {
+        guard let node else { return matrix_identity_float4x4 }
+        return sceneMatrix(node.parent) * node.matrix
+    }
+
     @MainActor func convert(node gltfNode: GLTFNode,
                             options: [GLTFRKAssetOption : Any],
                             context: GLTFRealityKitResourceContext) throws -> RealityKit.Entity
     {
         let nodeEntity = ModelEntity()
 
-        // TODO: This only ensures uniqueness for unnamed nodes; the asset could still contain duplicate names.
-        nodeEntity.name = gltfNode.name ?? nameGenerator.nextUniqueName(prefix: "Node")
+        // Animation paths must distinguish siblings, including repeated external asset instances.
+        let proposedName = gltfNode.name ?? nameGenerator.nextUniqueName(prefix: "Node")
+        nodeEntity.name = uniqueName(proposedName, usedNames: &siblingNames[gltfNode.parent?.identifier, default: []])
 
         let parentPath = gltfNode.parent.flatMap { nodePaths[$0.identifier] }
         let path = parentPath?.entity(nodeEntity.name) ?? BindTarget.entity(nodeEntity.name)
@@ -1368,7 +1390,7 @@ public class GLTFRealityKitLoader {
                 partialResult[targetIdentifier] = [channel]
             }
         }
-        let name = animation.name ?? nameGenerator.nextUniqueName(prefix: "Animation")
+        let name = uniqueName(animation.name ?? nameGenerator.nextUniqueName(prefix: "Animation"), usedNames: &animationNames)
 
         struct AnimatedJointData {
             var samplers = [UUID: GLTFTransformSampler]()

@@ -1,9 +1,8 @@
-#import "GLTFVertexAttributes.h"
-
 #import "GLTFAsset.h"
 #import "GLTFAssetReader.h"
 #import "GLTFLogging.h"
 #import "GLTFKTX2Support.h"
+#import "GLTFVertexAttributes.h"
 
 #import <ImageIO/ImageIO.h>
 #import <Accelerate/Accelerate.h>
