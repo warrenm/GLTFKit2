@@ -376,21 +376,34 @@ static NSArray<NSArray *> *GLTFSCNSampleChannel(GLTFAnimationChannel *channel, N
     return tracks;
 }
 
-static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accessor) {
-    assert(accessor.componentType == GLTFComponentTypeFloat);
-    assert(accessor.dimension == GLTFValueDimensionMatrix4);
-    NSMutableArray *values = [NSMutableArray arrayWithCapacity:accessor.count];
-    const void *bufferViewBaseAddr = accessor.bufferView.buffer.data.bytes + accessor.bufferView.offset;
-    const size_t elementSize = sizeof(float) * 16;
-    for (int i = 0; i < accessor.count; ++i) {
-        const float *M = bufferViewBaseAddr + (i * (accessor.bufferView.stride ?: elementSize)) + accessor.offset;
-        SCNMatrix4 m;
-        m.m11 = M[ 0]; m.m12 = M[ 1]; m.m13 = M[ 2]; m.m14 = M[ 3];
-        m.m21 = M[ 4]; m.m22 = M[ 5]; m.m23 = M[ 6]; m.m24 = M[ 7];
-        m.m31 = M[ 8]; m.m32 = M[ 9]; m.m33 = M[10]; m.m34 = M[11];
-        m.m41 = M[12]; m.m42 = M[13]; m.m43 = M[14]; m.m44 = M[15];
-        NSValue *value = [NSValue valueWithSCNMatrix4:m];
-        [values addObject:value];
+static NSArray<NSValue *> *GLTFSCNInverseBindTransformsForSkin(GLTFSkin *skin) {
+    NSUInteger jointCount = skin.joints.count;
+    NSMutableArray<NSValue *> *values = [NSMutableArray arrayWithCapacity:jointCount];
+    GLTFAccessor *accessor = skin.inverseBindMatrices;
+    if (accessor == nil) {
+        // In the absence of an inverse bind matrix accessor, glTF specifies identity matrices.
+        NSValue *identity = [NSValue valueWithSCNMatrix4:SCNMatrix4Identity];
+        for (NSUInteger i = 0; i < jointCount; ++i) {
+            [values addObject:identity];
+        }
+        return values;
+    }
+
+    if (accessor.componentType != GLTFComponentTypeFloat ||
+        accessor.dimension != GLTFValueDimensionMatrix4 ||
+        accessor.count < jointCount ||
+        (accessor.bufferView != nil && accessor.bufferView.buffer.data == nil))
+    {
+        return nil;
+    }
+    NSData *data = GLTFPackedDataForAccessor(accessor);
+    if (data.length != accessor.count * sizeof(simd_float4x4)) {
+        return nil;
+    }
+
+    const simd_float4x4 *matrices = data.bytes;
+    for (NSUInteger i = 0; i < jointCount; ++i) {
+        [values addObject:[NSValue valueWithSCNMatrix4:SCNMatrix4FromMat4(matrices[i])]];
     }
     return values;
 }
@@ -960,10 +973,13 @@ static NSArray<NSValue *> *GLTFSCNMatrix4ArrayFromAccessor(GLTFAccessor *accesso
                 SCNNode *bone = nodesForIdentifiers[jointNode.identifier];
                 [bones addObject:bone];
             }
-            NSArray *ibmValues = GLTFSCNMatrix4ArrayFromAccessor(node.skin.inverseBindMatrices);
+            NSArray *ibmValues = GLTFSCNInverseBindTransformsForSkin(node.skin);
+            if (ibmValues == nil) {
+                GLTFLogWarning(@"[GLTFKit2] Could not read inverse bind matrices for skin");
+            }
             for (int i = 0; i < geometryNodes.count; ++i) {
                 SCNNode *skinnedNode = geometryNodes[i];
-                if (!skinnedNode.geometry) { continue; }
+                if (!skinnedNode.geometry || ibmValues == nil) { continue; }
                 GLTFPrimitive *sourcePrimitive = node.mesh.primitives[i];
                 GLTFAttribute *weightsAttribute = [sourcePrimitive attributeForName:GLTFAttributeSemanticWeights0];
                 SCNGeometrySource *boneWeights = GLTFSCNGeometrySourceForAccessor(weightsAttribute.accessor, 
