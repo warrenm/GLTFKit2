@@ -36,12 +36,17 @@ fileprivate func alignUp(_ value: Int, _ alignment: Int = 16) -> Int {
 }
 
 func packedFloatArray(for accessor: GLTFAccessor) -> [Float]? {
-    if accessor.dimension != .scalar { return nil }
-    if accessor.componentType != .float {
-        print("[GLTFKit2] Unsupported scalar component type for conversion to packed float array: \(accessor.componentType). Please file an issue if you see this message.")
+    guard accessor.dimension == .scalar else { return nil }
+    switch accessor.componentType {
+    case .float:
+        break
+    case .byte, .unsignedByte, .short, .unsignedShort:
+        guard accessor.isNormalized else { return nil }
+    default:
         return nil
     }
-    let data = GLTFPackedDataForAccessor(accessor)
+    let data = GLTFTransformPackedDataToFloat(GLTFPackedDataForAccessor(accessor), accessor)
+    guard data.count == accessor.count * MemoryLayout<Float>.stride else { return nil }
     return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
 }
 
@@ -118,72 +123,28 @@ func packedFloat4Array(for accessor: GLTFAccessor) -> [SIMD4<Float>]? {
 }
 
 func packedUShort4Array(for accessor: GLTFAccessor) -> [SIMD4<UInt16>]? {
-    if (accessor.componentType != .unsignedByte && accessor.componentType != .unsignedShort) || (accessor.dimension != .vector4) {
-        return nil
-    }
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data else { return nil }
+    guard accessor.dimension == .vector4,
+          accessor.componentType == .unsignedByte || accessor.componentType == .unsignedShort else { return nil }
+    if let bufferView = accessor.bufferView, bufferView.buffer.data == nil { return nil }
 
-    let vectorCount = accessor.count
-    let offset = bufferView.offset + accessor.offset
-    let vectors = [SIMD4<UInt16>](unsafeUninitializedCapacity: vectorCount) { destPtr, initializedCount in
-        bufferData.withUnsafeBytes({ sourcePtr in
-            initializedCount = 0
-            guard let accessorBase = sourcePtr.baseAddress?.advanced(by: offset) else { return }
-            switch accessor.componentType {
-            case .unsignedByte:
-                let sourceStride = (bufferView.stride == 0) ? MemoryLayout<SIMD4<UInt8>>.stride : bufferView.stride
-                for i in 0..<vectorCount {
-                    let components = accessorBase.advanced(by: sourceStride * i).bindMemory(to: UInt8.self, capacity: 4)
-                    destPtr[i] = SIMD4<UInt16>(UInt16(components[0]), UInt16(components[1]), UInt16(components[2]), UInt16(components[3]))
-                }
-                initializedCount = vectorCount
-            case .unsignedShort:
-                let sourceStride = (bufferView.stride == 0) ? MemoryLayout<SIMD4<UInt16>>.stride : bufferView.stride
-                if sourceStride == MemoryLayout<SIMD4<UInt16>>.stride {
-                    // Source buffer view is packed; copy everything in one shot
-                    memcpy(UnsafeMutableRawPointer(destPtr.baseAddress!), accessorBase, sourceStride * vectorCount)
-                    initializedCount = vectorCount
-                } else {
-                    // We're not packed, so copy each vector individually
-                    for i in 0..<vectorCount {
-                        let components = accessorBase.advanced(by: sourceStride * i).bindMemory(to: UInt16.self, capacity: 4)
-                        destPtr[i] = SIMD4<UInt16>(components[0], components[1], components[2], components[3])
-                    }
-                    initializedCount = vectorCount
-                }
-            default:
-                break
-            }
-        })
+    let data = GLTFPackedDataForAccessor(accessor)
+    if accessor.componentType == .unsignedByte {
+        guard data.count == accessor.count * MemoryLayout<SIMD4<UInt8>>.stride else { return nil }
+        return data.withUnsafeBytes { bytes in
+            bytes.bindMemory(to: SIMD4<UInt8>.self).map { SIMD4<UInt16>(truncatingIfNeeded: $0) }
+        }
     }
-    return vectors
+    guard data.count == accessor.count * MemoryLayout<SIMD4<UInt16>>.stride else { return nil }
+    return data.withUnsafeBytes { Array($0.bindMemory(to: SIMD4<UInt16>.self)) }
 }
 
 func packedFloat4x4(for accessor: GLTFAccessor) -> [simd_float4x4]? {
-    if (accessor.componentType != .float) || (accessor.dimension != .matrix4) {
-        return nil
-    }
-    guard let bufferView = accessor.bufferView else { return nil }
-    guard let bufferData = bufferView.buffer.data else { return nil }
+    guard accessor.dimension == .matrix4, accessor.componentType == .float else { return nil }
+    if let bufferView = accessor.bufferView, bufferView.buffer.data == nil { return nil }
 
-    let sourceStride = bufferView.stride == 0 ? MemoryLayout<simd_float4x4>.stride : bufferView.stride
-    let offset = bufferView.offset + accessor.offset
-    let matrices = [simd_float4x4].init(unsafeUninitializedCapacity: accessor.count) { destPtr, initializedCount in
-        bufferData.withUnsafeBytes { sourceBase in
-            guard let accessorBase = sourceBase.baseAddress?.advanced(by: offset) else { initializedCount = 0; return }
-            if sourceStride == MemoryLayout<simd_float4x4>.stride {
-                memcpy(&destPtr[0], accessorBase, sourceStride * accessor.count)
-            } else {
-                for i in 0..<accessor.count {
-                    let srcMatrix = accessorBase.advanced(by: sourceStride * i)
-                    memcpy(&destPtr[i], srcMatrix, MemoryLayout<simd_float4x4>.size)
-                }
-            }
-            initializedCount = accessor.count;
-        }
-    }
-    return matrices
+    let data = GLTFPackedDataForAccessor(accessor)
+    guard data.count == accessor.count * MemoryLayout<simd_float4x4>.stride else { return nil }
+    return data.withUnsafeBytes { Array($0.bindMemory(to: simd_float4x4.self)) }
 }
 
 func convertMinMipFilters(from filter: GLTFMinMipFilter) -> (MTLSamplerMinMagFilter, MTLSamplerMipFilter) {

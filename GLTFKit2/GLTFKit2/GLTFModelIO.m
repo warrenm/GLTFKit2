@@ -523,7 +523,6 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
                 vertexDescriptor.attributes[attrIndex].name = GLTFMDLVertexAttributeNameForSemantic(attribute.name, uvChannel);
                 if ([attribute.name hasPrefix:@"TEXCOORD_"]) {
                     ++uvChannel;
-                    // Model I/O expects UV coordinates to have a bottom-left origin
                     // Decode quantized UV coordinates before flipping them to Model I/O's bottom-left origin.
                     if (attrAccessor.dimension != GLTFValueDimensionVector2 ||
                         mdlFormat == MDLVertexFormatInvalid || mdlFormat == MDLVertexFormatUInt2 ||
