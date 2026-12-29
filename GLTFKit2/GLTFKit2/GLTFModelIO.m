@@ -519,15 +519,26 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
             for (GLTFAttribute *attribute in attributes) {
                 GLTFAccessor *attrAccessor = attribute.accessor;
                 MDLVertexFormat mdlFormat = GLTFMDLVertexFormatForAccessor(attrAccessor);
-                size_t formatSize = GLTFMDLSizeForVertexFormat(mdlFormat);
                 NSData *attrData = GLTFPackedDataForAccessor(attrAccessor);
                 vertexDescriptor.attributes[attrIndex].name = GLTFMDLVertexAttributeNameForSemantic(attribute.name, uvChannel);
                 if ([attribute.name hasPrefix:@"TEXCOORD_"]) {
                     ++uvChannel;
                     // Model I/O expects UV coordinates to have a bottom-left origin
-                    attrData = GLTFPackedFloat2DataFlipVertical(GLTFTransformPackedDataToFloat(attrData, attrAccessor));
+                    // Decode quantized UV coordinates before flipping them to Model I/O's bottom-left origin.
+                    if (attrAccessor.dimension != GLTFValueDimensionVector2 ||
+                        mdlFormat == MDLVertexFormatInvalid || mdlFormat == MDLVertexFormatUInt2 ||
+                        attrData.length != attrAccessor.count * GLTFMDLSizeForVertexFormat(mdlFormat))
+                    {
+                        GLTFLogWarning(@"[GLTFKit2] Ignoring invalid texture coordinate accessor");
+                        continue;
+                    }
+                    attrData = GLTFTransformPackedDataToFloat(attrData, attrAccessor);
+                    if (attrData.length != attrAccessor.count * sizeof(float) * 2) {
+                        GLTFLogWarning(@"[GLTFKit2] Could not decode texture coordinates");
+                        continue;
+                    }
+                    attrData = GLTFPackedFloat2DataFlipVertical(attrData);
                     mdlFormat = MDLVertexFormatFloat2;
-                    formatSize = sizeof(simd_float2);
                 }
                 id<MDLMeshBuffer> vertexBuffer = [bufferAllocator newBufferWithData:attrData type:MDLMeshBufferTypeVertex];
                 [vertexBuffers addObject:vertexBuffer];
@@ -535,7 +546,7 @@ static NSData *GLTFPackedFloat2DataFlipVertical(NSData *data) {
                 vertexDescriptor.attributes[attrIndex].bufferIndex = attrIndex;
                 vertexDescriptor.attributes[attrIndex].format = mdlFormat;
                 vertexDescriptor.attributes[attrIndex].offset = 0;
-                vertexDescriptor.layouts[attrIndex].stride = formatSize;
+                vertexDescriptor.layouts[attrIndex].stride = GLTFMDLSizeForVertexFormat(mdlFormat);
                 ++attrIndex;
             }
 
