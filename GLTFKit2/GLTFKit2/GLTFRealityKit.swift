@@ -1229,11 +1229,13 @@ public class GLTFRealityKitLoader {
                 // When desired, disable depth-write for transparent materials. This may introduce
                 // depth artifacts from overlapping transparent surfaces, but tends to alleviate
                 // other depth artifacts due to incorrect occlusion.
+                #if compiler(>=6.0)
                 if #available(macOS 15.0, iOS 18.0, visionOS 2.0, tvOS 26.0, *) {
                     if let wantsWriteDepth = (options[GLTFRKAssetOption.alphaBlendedMaterialsWriteDepth] as? NSNumber)?.boolValue {
                         material.writesDepth = wantsWriteDepth
                     }
                 }
+                #endif
             }
             if let specular = gltfMaterial.specular {
                 // RealityKit's notion of specular is scalar and does not allow for an independent specular tint,
